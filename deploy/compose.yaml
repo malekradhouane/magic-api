@@ -1,0 +1,168 @@
+name: ${COMPOSE_PROJECT_NAME:-deploy}
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: magic-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${LOCAL_PG_PORT:-5435}:5432"
+    networks:
+      - magic-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  magic-api:
+    image: ghcr.io/${GHCR_OWNER:-malekradhouane}/magic-api:${API_IMAGE_TAG:-main}
+    container_name: magic-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MODE: prod
+      ENV: production
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      GIN_MODE: ${GIN_MODE:-release}
+
+      STORAGES_POSTGRESQL_HOST: postgres
+      STORAGES_POSTGRESQL_PORT: 5432
+      STORAGES_POSTGRESQL_MAGICDB: ${POSTGRES_DB}
+      STORAGES_POSTGRESQL_MAGICLOGIN: ${POSTGRES_USER}
+      STORAGES_POSTGRESQL_MAGICPASS: ${POSTGRES_PASSWORD}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB}
+      DB_LOGIN: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      MAGIC_PG_SSLMODE: disable
+
+      MAGIC_CUSTOMER_SECRET: ${MAGIC_CUSTOMER_SECRET}
+      GOTH_SESSION_KEY: ${GOTH_SESSION_KEY}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL}
+      FACEBOOK_CLIENT_ID: ${FACEBOOK_CLIENT_ID:-}
+      FACEBOOK_CLIENT_SECRET: ${FACEBOOK_CLIENT_SECRET:-}
+      FACEBOOK_CALLBACK_URL: ${FACEBOOK_CALLBACK_URL:-}
+
+      BASE_URL: ${BASE_URL}
+      FRONTEND_URL: ${FRONTEND_URL}
+      # Trust only the host reverse proxy's bridge gateway.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-${MAGIC_DOCKER_GATEWAY:-172.30.24.1}}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
+
+      R2_ACCOUNT_ID: ${R2_ACCOUNT_ID}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY}
+      R2_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL}
+      S3_ENDPOINT: ${R2_ENDPOINT:-}
+      S3_BUCKET: ${R2_BUCKET}
+      S3_PUBLIC_BASE_URL: ${R2_PUBLIC_BASE_URL}
+
+      MAILJET_API_KEY_PUBLIC: ${MAILJET_API_KEY_PUBLIC}
+      MAILJET_API_KEY_PRIVATE: ${MAILJET_API_KEY_PRIVATE}
+      MAILJET_FROM_NAME: ${MAILJET_FROM_NAME}
+      MAILJET_FROM_EMAIL: ${MAILJET_FROM_EMAIL}
+    ports:
+      - "127.0.0.1:5002:5002"
+    networks:
+      - magic-internal
+
+  magic-front:
+    image: ghcr.io/${GHCR_OWNER:-malekradhouane}/magic-front:${FRONT_IMAGE_TAG:-main}
+    container_name: magic-front
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:3000"
+    environment:
+      # SSR runs inside this container, where the public API URL is often
+      # unreachable. Point server-side fetches at the API over the internal
+      # Docker network so a hard refresh on dynamic pages doesn't 404.
+      - NUXT_API_BASE_URL_SERVER=http://magic-api:5002
+      - NUXT_PUBLIC_API_BASE_URL=${BASE_URL}
+      - NUXT_PUBLIC_R2_BASE_URL=${R2_PUBLIC_BASE_URL}
+      - NUXT_PUBLIC_SITE_URL=${FRONTEND_URL}
+    networks:
+      - magic-internal
+
+  magic-admin:
+    image: ghcr.io/${GHCR_OWNER:-malekradhouane}/magic-admin:${ADMIN_IMAGE_TAG:-main}
+    container_name: magic-admin
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:3000"
+    environment:
+      - NUXT_PUBLIC_API_BASE_URL=${BASE_URL}
+      - NUXT_PUBLIC_R2_BASE_URL=${R2_PUBLIC_BASE_URL}
+    networks:
+      - magic-internal
+
+  minio:
+    profiles: [local]
+    image: minio/minio:latest
+    container_name: magic-api-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-minioadmin}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-minioadmin}
+      # Allow browser PUTs from the admin/front dev servers.
+      - MINIO_API_CORS_ALLOW_ORIGIN=${MINIO_CORS_ORIGIN:-*}
+    ports:
+      - "127.0.0.1:9100:9000"   # S3 API (host:container)
+      - "127.0.0.1:9101:9001"   # Web console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      # Runs inside the container, so target the container port (9000).
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - magic-internal
+
+  # One-shot job that creates the bucket and makes it publicly readable
+  # so that <nuxt-img> can fetch objects directly from MinIO in dev.
+  minio-init:
+    profiles: [local]
+    image: minio/mc:latest
+    container_name: magic-api-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 $${MINIO_ROOT_USER:-minioadmin} $${MINIO_ROOT_PASSWORD:-minioadmin} &&
+      mc mb --ignore-existing local/magic-products &&
+      mc anonymous set download local/magic-products
+      "
+    networks:
+      - magic-internal
+
+networks:
+  magic-internal:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${MAGIC_DOCKER_SUBNET:-172.30.24.0/24}
+          gateway: ${MAGIC_DOCKER_GATEWAY:-172.30.24.1}
+
+volumes:
+  postgres_data:
+    name: ${POSTGRES_VOLUME:-deploy_postgres_data}
+  minio_data:

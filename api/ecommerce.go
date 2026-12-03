@@ -149,6 +149,8 @@ type UpdateCategoryRequest struct {
 
 // CreateOrderRequest is the request payload from the frontend (cart → order)
 type CreateOrderRequest struct {
+	CheckoutKey   string                   `json:"-"`
+	ExpectedTotal *float64                 `json:"expected_total,omitempty"`
 	Items         []CreateOrderItemRequest `json:"items" valid:"required"`
 	ShippingInfo  interfaces.ShippingInfo  `json:"shipping_info" valid:"required"`
 	PaymentMethod string                   `json:"payment_method"`
@@ -166,9 +168,10 @@ type CreateOrderItemRequest struct {
 
 // OrderResponse is returned after order creation
 type OrderResponse struct {
-	Success bool              `json:"success"`
-	OrderID string            `json:"order_id"`
-	Order   *interfaces.Order `json:"order"`
+	GuestToken string            `json:"guest_token,omitempty"`
+	Success    bool              `json:"success"`
+	OrderID    string            `json:"order_id"`
+	Order      *interfaces.Order `json:"order"`
 }
 
 // UpdateOrderStatusRequest is used by admins

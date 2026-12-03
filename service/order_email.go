@@ -147,9 +147,8 @@ func (os *OrderService) orderTrackingURL(order *interfaces.Order) string {
 		base = "http://localhost:3000"
 	}
 	u := fmt.Sprintf("%s/orders/%s", base, order.ID.String())
-	phone := strings.TrimSpace(order.ShippingInfo.Phone)
-	if phone != "" {
-		return u + "?phone=" + url.QueryEscape(phone)
+	if token := os.GuestToken(order); token != "" {
+		return u + "#tracking=" + url.QueryEscape(token)
 	}
 	return u
 }
@@ -228,8 +227,6 @@ func formatPaymentMethod(method string) string {
 		return "D17"
 	case interfaces.PaymentMethodPaymee:
 		return "Paymee"
-	case interfaces.PaymentMethodKonnect:
-		return "Konnect"
 	default:
 		return method
 	}

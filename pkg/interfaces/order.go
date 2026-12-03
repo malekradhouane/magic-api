@@ -21,11 +21,10 @@ const (
 
 // PaymentMethod enum
 const (
-	PaymentMethodCash    = "cash"
-	PaymentMethodCard    = "card"
-	PaymentMethodD17     = "d17"
-	PaymentMethodPaymee  = "paymee"
-	PaymentMethodKonnect = "konnect"
+	PaymentMethodCash   = "cash"
+	PaymentMethodCard   = "card"
+	PaymentMethodD17    = "d17"
+	PaymentMethodPaymee = "paymee"
 )
 
 // PaymentStatus enum
@@ -71,8 +70,10 @@ type Order struct {
 	CreatedAt time.Time `gorm:"not null;default:now()" json:"created_at"`
 	UpdatedAt time.Time `gorm:"not null;default:now()" json:"updated_at"`
 
-	OrderNumber string     `gorm:"type:varchar(50);uniqueIndex;not null" json:"order_number"`
-	UserID      *uuid.UUID `gorm:"type:uuid" json:"user_id,omitempty"`
+	CheckoutKey         *string    `gorm:"type:uuid" json:"-"`
+	CheckoutFingerprint string     `json:"-"`
+	OrderNumber         string     `gorm:"type:varchar(50);uniqueIndex;not null" json:"order_number"`
+	UserID              *uuid.UUID `gorm:"type:uuid" json:"user_id,omitempty"`
 
 	Status string `gorm:"type:varchar(20);not null;default:'pending'" json:"status"`
 

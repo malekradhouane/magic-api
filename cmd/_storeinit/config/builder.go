@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -74,7 +76,19 @@ func (manager *manager) Build() (*manager, error) {
 		if port == "" {
 			port = "5432"
 		}
-		conf.Storages[0].DatabaseURI = fmt.Sprintf("postgresql://%s:%s@%s:%s/%s", user, password, host, port, dbname)
+		sslmode := os.Getenv("MAGIC_PG_SSLMODE")
+		if sslmode == "" {
+			sslmode = "require"
+		}
+		uri := url.URL{Scheme: "postgresql", Host: net.JoinHostPort(host, port), Path: "/" + dbname, User: url.UserPassword(user, password), RawQuery: url.Values{"sslmode": {sslmode}}.Encode()}
+		for i := range conf.Storages {
+			if conf.Storages[i].Driver == DriverPostgreSQL {
+				conf.Storages[i].DatabaseURI = uri.String()
+				if source := os.Getenv("MAGIC_MIGRATIONS_SOURCE"); source != "" {
+					conf.Storages[i].SchemaFolder = source
+				}
+			}
+		}
 	}
 
 	manager.conf = &conf

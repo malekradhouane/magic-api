@@ -55,7 +55,7 @@ func (ps *ProductStore) Create(ctx context.Context, product *interfaces.Product,
 		product.ID = uuid.New()
 	}
 
-	err := withTransaction(ps.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	err := withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
 		if err := tx.Create(product).Error; err != nil {
 			return fmt.Errorf("failed to create product: %w", err)
 		}
@@ -120,7 +120,7 @@ func (ps *ProductStore) Create(ctx context.Context, product *interfaces.Product,
 // GetByID returns a product with all variants preloaded
 func (ps *ProductStore) GetByID(ctx context.Context, id string) (*interfaces.Product, error) {
 	p := new(interfaces.Product)
-	err := ps.session.GetDB().WithContext(ctx).
+	err := ps.checkoutRead(ctx).
 		Preload("Images", func(db *gorm.DB) *gorm.DB {
 			return db.Order("position ASC")
 		}).
@@ -148,7 +148,7 @@ func (ps *ProductStore) GetByID(ctx context.Context, id string) (*interfaces.Pro
 // GetBySlug returns a product by slug with all variants preloaded
 func (ps *ProductStore) GetBySlug(ctx context.Context, slug string) (*interfaces.Product, error) {
 	p := new(interfaces.Product)
-	err := ps.session.GetDB().WithContext(ctx).
+	err := ps.db(ctx).
 		Preload("Images", func(db *gorm.DB) *gorm.DB {
 			return db.Order("position ASC")
 		}).
@@ -181,8 +181,11 @@ func (ps *ProductStore) List(ctx context.Context, filters *api.ProductFilters) (
 	if filters.Limit <= 0 {
 		filters.Limit = 20
 	}
+	if filters.Limit > 200 {
+		filters.Limit = 200
+	}
 
-	db := ps.session.GetDB().WithContext(ctx).Model(&interfaces.Product{}).
+	db := ps.db(ctx).Model(&interfaces.Product{}).
 		Where("products.is_active = ? AND products.deleted_at IS NULL", true)
 
 	// Category filter (by slug). A parent (group) slug also matches products
@@ -297,7 +300,7 @@ func (ps *ProductStore) GetSimilar(ctx context.Context, productID string, limit 
 	}
 
 	var products []*interfaces.Product
-	q := ps.session.GetDB().WithContext(ctx).Model(&interfaces.Product{}).
+	q := ps.db(ctx).Model(&interfaces.Product{}).
 		Where("id <> ? AND is_active = ? AND deleted_at IS NULL", productID, true)
 
 	if current.CategoryID != nil {
@@ -327,7 +330,7 @@ func (ps *ProductStore) Update(ctx context.Context, id string, fields map[string
 		return nil, errs.ErrEmptyUpdate
 	}
 
-	db := ps.session.GetDB().WithContext(ctx)
+	db := ps.db(ctx)
 	if err := db.Model(&interfaces.Product{}).Where("id = ?", id).Updates(fields).Error; err != nil {
 		return nil, fmt.Errorf("failed to update product: %w", err)
 	}
@@ -340,7 +343,7 @@ func (ps *ProductStore) Delete(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("product ID is required")
 	}
-	if err := ps.session.GetDB().WithContext(ctx).
+	if err := ps.db(ctx).
 		Where("id = ?", id).
 		Delete(&interfaces.Product{}).Error; err != nil {
 		return fmt.Errorf("failed to delete product: %w", err)
@@ -350,7 +353,7 @@ func (ps *ProductStore) Delete(ctx context.Context, id string) error {
 
 // IncrementViewCount increments the view counter
 func (ps *ProductStore) IncrementViewCount(ctx context.Context, id string) error {
-	return ps.session.GetDB().WithContext(ctx).
+	return ps.db(ctx).
 		Model(&interfaces.Product{}).
 		Where("id = ?", id).
 		Update("view_count", gorm.Expr("view_count + 1")).Error
@@ -358,7 +361,7 @@ func (ps *ProductStore) IncrementViewCount(ctx context.Context, id string) error
 
 // UpsertImages replaces all images for a product
 func (ps *ProductStore) UpsertImages(ctx context.Context, productID string, images []interfaces.ProductImage) error {
-	return withTransaction(ps.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	return withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
 		if err := tx.Where("product_id = ?", productID).Delete(&interfaces.ProductImage{}).Error; err != nil {
 			return fmt.Errorf("failed to clear images: %w", err)
 		}
@@ -378,7 +381,7 @@ func (ps *ProductStore) UpsertImages(ctx context.Context, productID string, imag
 
 // UpsertSizes replaces all sizes for a product
 func (ps *ProductStore) UpsertSizes(ctx context.Context, productID string, sizes []interfaces.ProductSize) error {
-	return withTransaction(ps.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	return withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
 		if err := tx.Where("product_id = ?", productID).Delete(&interfaces.ProductSize{}).Error; err != nil {
 			return fmt.Errorf("failed to clear sizes: %w", err)
 		}
@@ -398,7 +401,7 @@ func (ps *ProductStore) UpsertSizes(ctx context.Context, productID string, sizes
 
 // UpsertColors replaces all colors for a product
 func (ps *ProductStore) UpsertColors(ctx context.Context, productID string, colors []interfaces.ProductColor) error {
-	return withTransaction(ps.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	return withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
 		if err := tx.Where("product_id = ?", productID).Delete(&interfaces.ProductColor{}).Error; err != nil {
 			return fmt.Errorf("failed to clear colors: %w", err)
 		}
@@ -418,7 +421,7 @@ func (ps *ProductStore) UpsertColors(ctx context.Context, productID string, colo
 
 // UpsertVariants replaces all (size, color) stock variants for a product
 func (ps *ProductStore) UpsertVariants(ctx context.Context, productID string, variants []interfaces.ProductVariant) error {
-	return withTransaction(ps.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	return withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
 		if err := tx.Where("product_id = ?", productID).Delete(&interfaces.ProductVariant{}).Error; err != nil {
 			return fmt.Errorf("failed to clear variants: %w", err)
 		}
@@ -436,12 +439,20 @@ func (ps *ProductStore) UpsertVariants(ctx context.Context, productID string, va
 	})
 }
 
+func (ps *ProductStore) lockStock(ctx context.Context, id string) error {
+	var product interfaces.Product
+	return ps.checkoutRead(ctx).Select("id").Where("id = ?", id).Take(&product).Error
+}
+
 // DecrementVariantStock atomically decrements stock for a given (product, size, color)
 func (ps *ProductStore) DecrementVariantStock(ctx context.Context, productID, size, color string, quantity int) error {
 	if quantity <= 0 {
 		return fmt.Errorf("invalid quantity: %d", quantity)
 	}
-	res := ps.session.GetDB().WithContext(ctx).
+	if err := ps.lockStock(ctx, productID); err != nil {
+		return err
+	}
+	res := ps.db(ctx).
 		Model(&interfaces.ProductVariant{}).
 		Where("product_id = ? AND size = ? AND color = ? AND stock >= ?", productID, size, color, quantity).
 		Update("stock", gorm.Expr("stock - ?", quantity))
@@ -459,7 +470,10 @@ func (ps *ProductStore) IncrementVariantStock(ctx context.Context, productID, si
 	if quantity <= 0 {
 		return fmt.Errorf("invalid quantity: %d", quantity)
 	}
-	res := ps.session.GetDB().WithContext(ctx).
+	if err := ps.lockStock(ctx, productID); err != nil {
+		return err
+	}
+	res := ps.db(ctx).
 		Model(&interfaces.ProductVariant{}).
 		Where("product_id = ? AND size = ? AND color = ?", productID, size, color).
 		Update("stock", gorm.Expr("stock + ?", quantity))
@@ -475,7 +489,7 @@ func (ps *ProductStore) IncrementVariantStock(ctx context.Context, productID, si
 // syncAggregatedStockFromVariants recalcule product_sizes / product_colors à partir
 // des variants (source de vérité pour les commandes).
 func (ps *ProductStore) syncAggregatedStockFromVariants(ctx context.Context, productID string) error {
-	db := ps.session.GetDB().WithContext(ctx)
+	db := ps.db(ctx)
 
 	var variants []interfaces.ProductVariant
 	if err := db.Where("product_id = ?", productID).Order("position ASC").Find(&variants).Error; err != nil {

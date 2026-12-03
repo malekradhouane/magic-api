@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
@@ -29,6 +30,18 @@ type OrderStore struct {
 	*Client
 }
 
+func (os *OrderStore) ExpiredPendingIDs(ctx context.Context, cutoff time.Time, after string, limit int) ([]string, error) {
+	query := os.db(ctx).Model(&interfaces.Order{}).
+		Where("status = ? AND created_at <= ?", interfaces.OrderStatusPending, cutoff).
+		Order("id ASC").Limit(limit)
+	if after != "" {
+		query = query.Where("id > ?", after)
+	}
+	var ids []string
+	err := query.Pluck("id", &ids).Error
+	return ids, err
+}
+
 // NewOrderStore creates the singleton OrderStore
 func NewOrderStore() (*OrderStore, error) {
 	theOrderStoreMtx.Lock()
@@ -46,6 +59,23 @@ func NewOrderStore() (*OrderStore, error) {
 	return theOrderStore, nil
 }
 
+// FindCheckout serializes retries even before the first order row exists.
+func (os *OrderStore) FindCheckout(ctx context.Context, key string) (*interfaces.Order, error) {
+	db := os.db(ctx)
+	if err := db.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", key).Error; err != nil {
+		return nil, err
+	}
+	var order interfaces.Order
+	err := db.Preload("Items").Where("checkout_key = ?", key).Take(&order).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &order, nil
+}
+
 // Create persists an order with its items in a single transaction
 func (os *OrderStore) Create(ctx context.Context, order *interfaces.Order, items []interfaces.OrderItem) (*interfaces.Order, error) {
 	if order == nil {
@@ -55,7 +85,7 @@ func (os *OrderStore) Create(ctx context.Context, order *interfaces.Order, items
 		order.ID = uuid.New()
 	}
 
-	err := withTransaction(os.session.GetDB().WithContext(ctx), func(tx *gorm.DB) error {
+	err := withTransaction(os.db(ctx), func(tx *gorm.DB) error {
 		// Insert the order WITHOUT auto-creating its associations. The Order
 		// model carries an `Items` slice (order.Items) that GORM would
 		// otherwise persist automatically here; we insert the items explicitly
@@ -92,7 +122,7 @@ func (os *OrderStore) GetByID(ctx context.Context, id string) (*interfaces.Order
 		return nil, errs.ErrNoSuchEntity
 	}
 	o := new(interfaces.Order)
-	err = os.session.GetDB().WithContext(ctx).
+	err = os.checkoutRead(ctx).
 		Preload("Items").
 		Where("id = ?", uid).
 		Take(o).Error
@@ -108,7 +138,7 @@ func (os *OrderStore) GetByID(ctx context.Context, id string) (*interfaces.Order
 // GetByOrderNumber returns an order by its human-readable number
 func (os *OrderStore) GetByOrderNumber(ctx context.Context, orderNumber string) (*interfaces.Order, error) {
 	o := new(interfaces.Order)
-	err := os.session.GetDB().WithContext(ctx).
+	err := os.db(ctx).
 		Preload("Items").
 		Where("order_number = ?", orderNumber).
 		Take(o).Error
@@ -117,26 +147,6 @@ func (os *OrderStore) GetByOrderNumber(ctx context.Context, orderNumber string) 
 			return nil, errs.ErrNoSuchEntity
 		}
 		return nil, fmt.Errorf("failed to get order by number: %w", err)
-	}
-	return o, nil
-}
-
-// GetByPhone retrieves an order using its ID + phone (used for guest checkout lookups)
-func (os *OrderStore) GetByPhone(ctx context.Context, orderID, phone string) (*interfaces.Order, error) {
-	phone = normalizeOrderPhone(phone)
-	o := new(interfaces.Order)
-	err := os.session.GetDB().WithContext(ctx).
-		Preload("Items").
-		Where(
-			"id = ? AND regexp_replace(shipping_info->>'phone', '\\s', '', 'g') = ?",
-			orderID, phone,
-		).
-		Take(o).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, errs.ErrNoSuchEntity
-		}
-		return nil, fmt.Errorf("failed to get order by phone: %w", err)
 	}
 	return o, nil
 }
@@ -152,7 +162,7 @@ func (os *OrderStore) ListByUserID(ctx context.Context, userID string, limit, of
 		return nil, 0, fmt.Errorf("invalid user id: %w", err)
 	}
 
-	db := os.session.GetDB().WithContext(ctx).
+	db := os.db(ctx).
 		Model(&interfaces.Order{}).
 		Where("user_id = ?", uid)
 
@@ -173,15 +183,6 @@ func (os *OrderStore) ListByUserID(ctx context.Context, userID string, limit, of
 	return orders, totalCount, nil
 }
 
-func normalizeOrderPhone(phone string) string {
-	return strings.Map(func(r rune) rune {
-		if r == ' ' || r == '\t' || r == '-' {
-			return -1
-		}
-		return r
-	}, strings.TrimSpace(phone))
-}
-
 // List returns paginated, filtered orders (admin)
 func (os *OrderStore) List(ctx context.Context, filters *api.ListOrdersFilters) ([]*interfaces.Order, int64, error) {
 	if filters == nil {
@@ -191,7 +192,7 @@ func (os *OrderStore) List(ctx context.Context, filters *api.ListOrdersFilters) 
 		filters.Limit = 50
 	}
 
-	db := os.session.GetDB().WithContext(ctx).Model(&interfaces.Order{})
+	db := os.db(ctx).Model(&interfaces.Order{})
 
 	if filters.Status != "" {
 		db = db.Where("status = ?", filters.Status)
@@ -243,7 +244,7 @@ func (os *OrderStore) UpdateStatus(ctx context.Context, id string, fields map[st
 		return nil, errs.ErrEmptyUpdate
 	}
 
-	db := os.session.GetDB().WithContext(ctx)
+	db := os.db(ctx)
 	if err := db.Model(&interfaces.Order{}).Where("id = ?", id).Updates(fields).Error; err != nil {
 		return nil, fmt.Errorf("failed to update order: %w", err)
 	}

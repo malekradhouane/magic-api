@@ -46,15 +46,12 @@ $(MAGIC_BIN): $(MAGIC_SOURCES)
 
 	@echo "Building Magic"
 
-	@echo "    Generating swagger files"
-	@swag init --quiet --dir ./cmd/magic,./handler,./api,./pkg/interfaces,./service --parseDependency --parseInternal --parseDepth 3 --output $(SWAGGER_OUTPUT) --outputTypes yaml,go || echo "    [warn] swagger generation skipped"
-
 	@echo "    Compiling"
 	@echo
 	@CGO_ENABLED=0 $(GO) build \
 	-ldflags "$(LDFLAGS)" \
 	-gcflags "$(GCFLAGS)" \
-	-o $(MAGIC_BIN) cmd/magic/*.go
+	-o $(MAGIC_BIN) ./cmd/magic
 
 .PHONY: run
 run: $(MAGIC_BIN)
@@ -62,9 +59,7 @@ run: $(MAGIC_BIN)
 
 .PHONY: create-admin
 create-admin:
-	@$(GO) run ./cmd/createadmin \
-		--email "$(or $(EMAIL),malek.radhouen@gmail.com)" \
-		--password "$(or $(PASSWORD),Malek@123)"
+	@ADMIN_EMAIL="$(EMAIL)" ADMIN_PASSWORD="$(PASSWORD)" $(GO) run ./cmd/createadmin
 
 .PHONY: import-products
 import-products:
@@ -113,29 +108,25 @@ security:
 ci: lint test
 	@echo "CI checks passed"
 
-.PHONY: run-serve
-run-serve:
-	swag init --parseDependency --parseDepth 1 -g main.go
-	$(GO) run main.go
+.PHONY: swagger run-serve
+swagger:
+	swag init --dir ./cmd/magic,./handler,./api,./pkg/interfaces,./service --parseDependency --parseInternal --parseDepth 3 --output $(SWAGGER_OUTPUT) --outputTypes json,yaml
 
+run-serve: swagger
+	MODE=dev $(GO) run ./cmd/magic
 
-.PHONY: deploy
+COMPOSE = docker compose --env-file $(or $(ENV_FILE),.env) -f deploy/compose.yaml
+
+.PHONY: deploy local local-down local-stop
 deploy:
-	@docker-compose --env-file ./.env -f ./docker/local/docker-compose.yml up -d
+	$(COMPOSE) pull
+	$(COMPOSE) up -d --no-build
 
-.PHONY: local
 local:
-	@cd docker/local && $(MAKE) up
+	$(COMPOSE) --profile local up -d postgres minio minio-init
 
-.PHONY: local-down
 local-down:
-	@cd docker/local && $(MAKE) down
+	$(COMPOSE) --profile local down
 
-.PHONY: local-stop
 local-stop:
-	@cd docker/local && $(MAKE) stop
-
-.PHONY: local-reset
-local-reset:
-	@cd docker/local && $(MAKE) reset
-
+	$(COMPOSE) --profile local stop

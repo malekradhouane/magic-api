@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go 1.24+
+- Go 1.25+
 - PostgreSQL 12+
 - Docker and Docker Compose (for local development)
 - Make
@@ -14,7 +14,8 @@
 
 ```bash
 cp .env.example .env
-# Edit .env with your credentials
+cp -n cmd/_storeinit/config.yaml config/config.yaml
+# Set POSTGRES_PASSWORD and generate MAGIC_CUSTOMER_SECRET with openssl rand -base64 48
 ```
 
 ### 2. Start local infrastructure
@@ -67,7 +68,7 @@ swag init --dir ./cmd/magic,. --parseDependency --parseInternal --parseDepth 1 -
 
 ```bash
 # Local dev stack
-docker-compose up -d
+make local
 
 # Production image
 docker build -t magic-api:latest .

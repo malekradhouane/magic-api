@@ -55,7 +55,7 @@ func (ps *PromoStore) Create(ctx context.Context, promo *interfaces.PromoCode) (
 	}
 	promo.Code = strings.ToUpper(promo.Code)
 
-	if err := ps.session.GetDB().WithContext(ctx).Create(promo).Error; err != nil {
+	if err := ps.db(ctx).Create(promo).Error; err != nil {
 		return nil, fmt.Errorf("failed to create promo code: %w", err)
 	}
 	return promo, nil
@@ -64,7 +64,7 @@ func (ps *PromoStore) Create(ctx context.Context, promo *interfaces.PromoCode) (
 // GetByCode retrieves a promo code by its code (case-insensitive)
 func (ps *PromoStore) GetByCode(ctx context.Context, code string) (*interfaces.PromoCode, error) {
 	p := new(interfaces.PromoCode)
-	err := ps.session.GetDB().WithContext(ctx).
+	err := ps.checkoutRead(ctx).
 		Where("UPPER(code) = ?", strings.ToUpper(code)).
 		Take(p).Error
 	if err != nil {
@@ -82,7 +82,7 @@ func (ps *PromoStore) GetByID(ctx context.Context, id string) (*interfaces.Promo
 		return nil, fmt.Errorf("promo ID is required")
 	}
 	p := new(interfaces.PromoCode)
-	err := ps.session.GetDB().WithContext(ctx).
+	err := ps.db(ctx).
 		Where("id = ?", id).
 		Take(p).Error
 	if err != nil {
@@ -106,7 +106,7 @@ func (ps *PromoStore) Update(ctx context.Context, id string, fields map[string]i
 		fields["code"] = strings.ToUpper(code)
 	}
 
-	db := ps.session.GetDB().WithContext(ctx)
+	db := ps.db(ctx)
 	if err := db.Model(&interfaces.PromoCode{}).Where("id = ?", id).Updates(fields).Error; err != nil {
 		return nil, fmt.Errorf("failed to update promo code: %w", err)
 	}
@@ -116,7 +116,7 @@ func (ps *PromoStore) Update(ctx context.Context, id string, fields map[string]i
 // List returns all active promo codes
 func (ps *PromoStore) List(ctx context.Context) ([]*interfaces.PromoCode, error) {
 	var promos []*interfaces.PromoCode
-	if err := ps.session.GetDB().WithContext(ctx).
+	if err := ps.db(ctx).
 		Order("created_at DESC").
 		Find(&promos).Error; err != nil {
 		return nil, fmt.Errorf("failed to list promo codes: %w", err)
@@ -130,7 +130,7 @@ func (ps *PromoStore) List(ctx context.Context) ([]*interfaces.PromoCode, error)
 // configured limit (guards against a check-then-act race). Returns
 // errs.ErrPromoUsageLimitReached when the limit was already exhausted.
 func (ps *PromoStore) IncrementUsage(ctx context.Context, promoID string) error {
-	res := ps.session.GetDB().WithContext(ctx).
+	res := ps.db(ctx).
 		Model(&interfaces.PromoCode{}).
 		Where("id = ? AND (usage_limit IS NULL OR usage_count < usage_limit)", promoID).
 		Update("usage_count", gorm.Expr("usage_count + 1"))
@@ -151,7 +151,7 @@ func (ps *PromoStore) RecordUsage(ctx context.Context, usage *interfaces.PromoUs
 	if usage.ID == uuid.Nil {
 		usage.ID = uuid.New()
 	}
-	if err := ps.session.GetDB().WithContext(ctx).Create(usage).Error; err != nil {
+	if err := ps.db(ctx).Create(usage).Error; err != nil {
 		return fmt.Errorf("failed to record promo usage: %w", err)
 	}
 	return nil
@@ -160,7 +160,7 @@ func (ps *PromoStore) RecordUsage(ctx context.Context, usage *interfaces.PromoUs
 // CountUserUsage returns how many times a user has used a promo code
 func (ps *PromoStore) CountUserUsage(ctx context.Context, promoID, userID string) (int64, error) {
 	var count int64
-	err := ps.session.GetDB().WithContext(ctx).
+	err := ps.db(ctx).
 		Model(&interfaces.PromoUsage{}).
 		Where("promo_code_id = ? AND user_id = ?", promoID, userID).
 		Count(&count).Error
@@ -170,12 +170,34 @@ func (ps *PromoStore) CountUserUsage(ctx context.Context, promoID, userID string
 	return count, nil
 }
 
+// ReleaseByOrder deletes the usage rows of an order and returns their quota.
+func (ps *PromoStore) ReleaseByOrder(ctx context.Context, orderID string) error {
+	if strings.TrimSpace(orderID) == "" {
+		return nil
+	}
+	err := ps.db(ctx).Exec(`
+		WITH removed AS (
+			DELETE FROM promo_usages WHERE order_id = ? RETURNING promo_code_id
+		), counts AS (
+			SELECT promo_code_id, COUNT(*) AS n FROM removed GROUP BY promo_code_id
+		)
+		UPDATE promo_codes AS p
+		SET usage_count = GREATEST(p.usage_count - counts.n, 0), updated_at = NOW()
+		FROM counts
+		WHERE p.id = counts.promo_code_id
+	`, orderID).Error
+	if err != nil {
+		return fmt.Errorf("failed to release promo usage: %w", err)
+	}
+	return nil
+}
+
 // Delete removes a promo code
 func (ps *PromoStore) Delete(ctx context.Context, id string) error {
 	if id == "" {
 		return fmt.Errorf("promo ID is required")
 	}
-	if err := ps.session.GetDB().WithContext(ctx).
+	if err := ps.db(ctx).
 		Where("id = ?", id).
 		Delete(&interfaces.PromoCode{}).Error; err != nil {
 		return fmt.Errorf("failed to delete promo code: %w", err)

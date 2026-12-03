@@ -32,12 +32,31 @@ func NewSettingsHandler(s *service.SettingsService, auth gin.HandlerFunc) *Setti
 //	GET /admin/settings/:key     — get one settings group
 //	PUT /admin/settings/:key     — update one settings group
 func (h *SettingsHandler) SetupRoutes(g *gin.RouterGroup) {
+	g.GET("/shipping", h.PublicShipping)
 	admin := g.Group("/admin/settings")
 	admin.Use(h.auth)
 	admin.Use(middleware.RequireAdmin())
 	admin.GET("", h.GetAll)
 	admin.GET("/:key", h.GetByKey)
 	admin.PUT("/:key", h.Update)
+}
+
+// PublicShipping returns the values the storefront must display before checkout.
+func (h *SettingsHandler) PublicShipping(c *gin.Context) {
+	var value interfaces.SettingsValue
+	setting, err := h.service.GetByKey(c.Request.Context(), "shipping")
+	if err != nil && !errors.Is(err, errs.ErrNoSuchEntity) {
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "shipping settings unavailable")
+		return
+	}
+	if setting != nil {
+		value = setting.Value
+	}
+	cost, threshold := service.ShippingQuoteFrom(value)
+	httpresp.NewResult(c, http.StatusOK, gin.H{
+		"default_shipping_cost":   cost,
+		"free_shipping_threshold": threshold,
+	})
 }
 
 // GetAll returns every settings group.
@@ -99,6 +118,10 @@ func (h *SettingsHandler) Update(c *gin.Context) {
 
 	setting, err := h.service.Update(c.Request.Context(), key, interfaces.SettingsValue(req.Value))
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidSetting) {
+			httpresp.NewErrorMessage(c, http.StatusBadRequest, err.Error())
+			return
+		}
 		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
 		return
 	}

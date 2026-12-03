@@ -32,11 +32,11 @@ test:
 
 .PHONY: localdev
 localdev:
-	docker-compose --project-directory docker up -d
+	$(MAKE) -C ../.. local
 
 .PHONY: localdev-down
 localdev-down:
-	docker-compose --project-directory docker down --volumes --remove-orphans
+	$(MAKE) -C ../.. local-down
 
 .PHONY: localdev-reset
 localdev-reset: localdev-down localdev

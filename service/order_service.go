@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -46,6 +49,7 @@ type OrderService struct {
 	mailFromEmail   string
 	frontendURL     string
 	logger          *logrus.Logger
+	trackingKey     []byte
 	notifier        OrderNotifier
 }
 
@@ -102,40 +106,93 @@ func (os *OrderService) Create(ctx context.Context, req *api.CreateOrderRequest,
 		return nil, fmt.Errorf("order has no items")
 	}
 
+	var created *interfaces.Order
+	replay := false
+	err := os.orderStore.InTransaction(ctx, func(tx context.Context) error {
+		var fingerprint string
+		if req.CheckoutKey != "" {
+			key, err := uuid.Parse(req.CheckoutKey)
+			if err != nil || key.Version() != 4 {
+				return fmt.Errorf("invalid checkout key")
+			}
+			req.CheckoutKey = key.String()
+			data, err := json.Marshal(req)
+			if err != nil {
+				return err
+			}
+			fingerprint = fmt.Sprintf("%x", sha256.Sum256(append([]byte(userID+"|"), data...)))
+			previous, err := os.orderStore.FindCheckout(tx, req.CheckoutKey)
+			if err != nil {
+				return err
+			}
+			if previous != nil {
+				if previous.CheckoutFingerprint != fingerprint {
+					return fmt.Errorf("checkout key belongs to a different request")
+				}
+				created, replay = previous, true
+				return nil
+			}
+		}
+		var err error
+		created, err = os.createOrder(tx, req, userID, fingerprint)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !replay {
+		os.afterOrderCreated(ctx, created, created.Items, created.ShippingInfo, userID)
+	}
+	return created, nil
+}
+
+func (os *OrderService) createOrder(ctx context.Context, req *api.CreateOrderRequest, userID, fingerprint string) (*interfaces.Order, error) {
 	items, subtotal, err := os.buildOrderItems(ctx, req.Items)
 	if err != nil {
 		return nil, err
 	}
-
 	shippingFee := os.computeShippingFee(ctx, subtotal)
-
-	discount, appliedPromo, promoCodeStr, err := os.applyPromoCode(ctx, req.PromoCode, subtotal, userID)
+	discount, promo, code, err := os.applyPromoCode(ctx, req.PromoCode, subtotal, userID)
 	if err != nil {
 		return nil, err
 	}
-
-	shippingInfo := req.ShippingInfo
-	os.enrichShippingEmail(ctx, &shippingInfo, userID)
-
-	order := buildOrder(req, items, subtotal, shippingFee, discount, promoCodeStr, shippingInfo, userID)
-
+	shipping := req.ShippingInfo
+	os.enrichShippingEmail(ctx, &shipping, userID)
+	order := buildOrder(req, items, subtotal, shippingFee, discount, code, shipping, userID)
+	if req.ExpectedTotal != nil && math.Round(*req.ExpectedTotal*100) != math.Round(order.TotalPrice*100) {
+		return nil, &OrderPriceChanged{Subtotal: order.Subtotal, ShippingFee: order.ShippingFee, Discount: order.DiscountAmount, Total: order.TotalPrice}
+	}
+	if req.CheckoutKey != "" {
+		order.CheckoutKey = &req.CheckoutKey
+		order.CheckoutFingerprint = fingerprint
+	}
+	// Guests and signed-in customers reserve stock in this same transaction.
+	// Confirmation must not be the first time the quantity is taken.
 	if err := os.reserveStockForItems(ctx, items); err != nil {
 		return nil, err
 	}
 	order.Metadata = interfaces.JSONMap{orderMetaStockReserved: true}
-
 	created, err := os.orderStore.Create(ctx, order, items)
 	if err != nil {
-		os.logger.WithError(err).Error("Failed to persist order")
-		if relErr := os.releaseStockForItems(ctx, items); relErr != nil {
-			os.logger.WithError(relErr).Error("Failed to release reserved stock after order persistence failure")
-		}
 		return nil, err
 	}
-
-	os.afterOrderCreated(ctx, created, items, shippingInfo, userID, appliedPromo, discount)
+	if promo != nil {
+		if err := os.promoService.MarkUsed(ctx, promo, userID, created.ID.String(), discount); err != nil {
+			return nil, err
+		}
+	}
 	return created, nil
 }
+
+// OrderPriceChanged allows the customer to approve the current server price.
+type OrderPriceChanged struct {
+	Subtotal    float64 `json:"subtotal"`
+	ShippingFee float64 `json:"shipping_fee"`
+	Discount    float64 `json:"discount_amount"`
+	Total       float64 `json:"total_price"`
+}
+
+func (e *OrderPriceChanged) Error() string { return "order price changed" }
 
 // buildOrderItems validates every cart line, snapshots product data into
 // OrderItems and returns the running subtotal.
@@ -264,28 +321,53 @@ func (os *OrderService) getNotificationSettings(ctx context.Context) notifDefaul
 // computeShippingFee reads shipping settings from the DB, falling back to
 // hardcoded defaults if the settings row is missing or malformed.
 func (os *OrderService) computeShippingFee(ctx context.Context, subtotal float64) float64 {
-	threshold := DefaultFreeShippingThreshold
-	fee := DefaultStandardShippingFee
-
+	var value interfaces.SettingsValue
 	if os.settingsService != nil {
 		if s, err := os.settingsService.GetByKey(ctx, "shipping"); err == nil && s != nil {
-			if v, ok := s.Value["free_shipping_threshold"]; ok {
-				if f, ok := v.(float64); ok {
-					threshold = f
-				}
-			}
-			if v, ok := s.Value["default_shipping_cost"]; ok {
-				if f, ok := v.(float64); ok {
-					fee = f
-				}
-			}
+			value = s.Value
 		}
 	}
+	cost, threshold := ShippingQuoteFrom(value)
+	return ShippingFee(subtotal, threshold, cost)
+}
 
+// ShippingQuoteFrom reads the public shipping settings. Missing values use the storefront defaults.
+func ShippingQuoteFrom(value interfaces.SettingsValue) (cost, threshold float64) {
+	threshold = DefaultFreeShippingThreshold
+	cost = DefaultStandardShippingFee
+	if v, ok := settingFloat(value["free_shipping_threshold"]); ok {
+		threshold = v
+	}
+	if v, ok := settingFloat(value["default_shipping_cost"]); ok {
+		cost = v
+	}
+	return cost, threshold
+}
+
+// ShippingFee applies the checkout rule: a positive threshold includes the boundary.
+func ShippingFee(subtotal, threshold, cost float64) float64 {
 	if threshold > 0 && subtotal >= threshold {
 		return 0
 	}
-	return fee
+	return cost
+}
+
+func settingFloat(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // applyPromoCode validates the promo code (if any) and returns the discount,
@@ -307,8 +389,7 @@ func (os *OrderService) applyPromoCode(
 
 	promo, err := os.promoService.GetByCode(ctx, code)
 	if err != nil {
-		// We still apply the discount but skip usage tracking when the reload fails.
-		return validation.DiscountAmount, nil, nil, nil
+		return 0, nil, nil, err
 	}
 	pc := promo.Code
 	return validation.DiscountAmount, promo, &pc, nil
@@ -368,15 +449,7 @@ func (os *OrderService) afterOrderCreated(
 	items []interfaces.OrderItem,
 	shippingInfo interfaces.ShippingInfo,
 	userID string,
-	appliedPromo *interfaces.PromoCode,
-	discount float64,
 ) {
-	if appliedPromo != nil {
-		if err := os.promoService.MarkUsed(ctx, appliedPromo, userID, created.ID.String(), discount); err != nil {
-			os.logger.WithError(err).Warn("Failed to record promo usage")
-		}
-	}
-
 	os.logger.WithFields(logrus.Fields{
 		"order_id":     created.ID,
 		"order_number": created.OrderNumber,
@@ -448,14 +521,6 @@ func (os *OrderService) GetForAdmin(ctx context.Context, idOrNumber string) (*in
 	return o, nil
 }
 
-// GetForCustomer returns an order with phone validation (for guest checkout)
-func (os *OrderService) GetForCustomer(ctx context.Context, id, phone string) (*interfaces.Order, error) {
-	if phone == "" {
-		return nil, fmt.Errorf("phone is required to access guest orders")
-	}
-	return os.orderStore.GetByPhone(ctx, id, phone)
-}
-
 // ListByUser returns orders for a given authenticated user
 func (os *OrderService) ListByUser(ctx context.Context, userID string, limit, offset int) (*api.OrdersResponse, error) {
 	orders, total, err := os.orderStore.ListByUserID(ctx, userID, limit, offset)
@@ -495,19 +560,42 @@ func (os *OrderService) List(ctx context.Context, filters *api.ListOrdersFilters
 
 // UpdateStatus changes order status / payment / tracking
 func (os *OrderService) UpdateStatus(ctx context.Context, id string, req *api.UpdateOrderStatusRequest) (*interfaces.Order, error) {
+	var updated *interfaces.Order
+	var notify bool
+	err := os.orderStore.InTransaction(ctx, func(tx context.Context) error {
+		var err error
+		updated, notify, err = os.updateStatus(tx, id, req)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if notify {
+		os.sendOrderShippedEmail(ctx, updated)
+	}
+	return updated, nil
+}
+
+func (os *OrderService) updateStatus(ctx context.Context, id string, req *api.UpdateOrderStatusRequest) (*interfaces.Order, bool, error) {
 	previous, err := os.orderStore.GetByID(ctx, id)
 	if err != nil {
 		if errs.IsNoSuchEntityError(err) {
-			return nil, errs.ErrNoSuchEntity
+			return nil, false, errs.ErrNoSuchEntity
 		}
-		return nil, err
+		return nil, false, err
 	}
+	return os.updateLockedOrder(ctx, id, previous, req)
+}
 
+func (os *OrderService) updateLockedOrder(ctx context.Context, id string, previous *interfaces.Order, req *api.UpdateOrderStatusRequest) (*interfaces.Order, bool, error) {
 	fields := map[string]interface{}{}
 	now := time.Now()
 	notifyShipped := false
 
 	if req.Status != nil {
+		if previous.Status == interfaces.OrderStatusCancelled && *req.Status != previous.Status {
+			return nil, false, fmt.Errorf("cancelled order cannot be reopened")
+		}
 		switch *req.Status {
 		case interfaces.OrderStatusPending,
 			interfaces.OrderStatusConfirmed,
@@ -516,7 +604,7 @@ func (os *OrderService) UpdateStatus(ctx context.Context, id string, req *api.Up
 			interfaces.OrderStatusCancelled:
 			fields["status"] = *req.Status
 		default:
-			return nil, fmt.Errorf("invalid status: %s", *req.Status)
+			return nil, false, fmt.Errorf("invalid status: %s", *req.Status)
 		}
 
 		if *req.Status == interfaces.OrderStatusShipped && previous.Status != interfaces.OrderStatusShipped {
@@ -541,7 +629,7 @@ func (os *OrderService) UpdateStatus(ctx context.Context, id string, req *api.Up
 			interfaces.PaymentStatusFailed:
 			fields["payment_status"] = *req.PaymentStatus
 		default:
-			return nil, fmt.Errorf("invalid payment status: %s", *req.PaymentStatus)
+			return nil, false, fmt.Errorf("invalid payment status: %s", *req.PaymentStatus)
 		}
 	}
 
@@ -549,13 +637,12 @@ func (os *OrderService) UpdateStatus(ctx context.Context, id string, req *api.Up
 		fields["tracking_number"] = *req.TrackingNumber
 	}
 
-	// Expédition : déduire le stock si une ancienne commande n'avait pas encore été réservée
+	// Reserve on first confirmation, including orders advanced directly to shipping.
 	if req.Status != nil &&
-		*req.Status == interfaces.OrderStatusShipped &&
-		previous.Status != interfaces.OrderStatusShipped &&
+		(*req.Status == interfaces.OrderStatusConfirmed || *req.Status == interfaces.OrderStatusShipped || *req.Status == interfaces.OrderStatusDelivered) &&
 		!orderStockWasReserved(previous) {
 		if err := os.reserveStockForItems(ctx, previous.Items); err != nil {
-			return nil, fmt.Errorf("impossible de déduire le stock à l'expédition: %w", err)
+			return nil, false, fmt.Errorf("impossible de réserver le stock: %w", err)
 		}
 		fields["metadata"] = orderMetadataMarkReserved(previous.Metadata)
 	}
@@ -566,26 +653,27 @@ func (os *OrderService) UpdateStatus(ctx context.Context, id string, req *api.Up
 		previous.Status != interfaces.OrderStatusCancelled {
 		if orderStockWasReserved(previous) && !orderStockWasReleased(previous) {
 			if err := os.releaseStockForItems(ctx, previous.Items); err != nil {
-				return nil, fmt.Errorf("impossible de remettre le stock en inventaire: %w", err)
+				return nil, false, fmt.Errorf("impossible de remettre le stock en inventaire: %w", err)
 			}
 			fields["metadata"] = orderMetadataMarkReleased(previous.Metadata)
+		}
+		if previous.PromoCode != nil && strings.TrimSpace(*previous.PromoCode) != "" && os.promoService != nil {
+			if err := os.promoService.ReleaseByOrder(ctx, previous.ID.String()); err != nil {
+				return nil, false, fmt.Errorf("impossible de restituer le code promo: %w", err)
+			}
 		}
 	}
 
 	if len(fields) == 0 {
-		return previous, nil
+		return previous, false, nil
 	}
 
 	updated, err := os.orderStore.UpdateStatus(ctx, id, fields)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	if notifyShipped {
-		os.sendOrderShippedEmail(ctx, updated)
-	}
-
-	return updated, nil
+	return updated, notifyShipped, nil
 }
 
 const (
@@ -623,7 +711,6 @@ func hasVariantStock(product *interfaces.Product, size, color string, quantity i
 }
 
 func (os *OrderService) reserveStockForItems(ctx context.Context, items []interfaces.OrderItem) error {
-	reserved := make([]interfaces.OrderItem, 0, len(items))
 	for _, item := range items {
 		if item.ProductID == nil || item.Size == "" || item.Color == "" {
 			return fmt.Errorf(
@@ -638,12 +725,8 @@ func (os *OrderService) reserveStockForItems(ctx context.Context, items []interf
 			item.Color,
 			item.Quantity,
 		); err != nil {
-			if relErr := os.releaseStockForItems(ctx, reserved); relErr != nil {
-				os.logger.WithError(relErr).Error("Failed to release partial stock reservation")
-			}
 			return err
 		}
-		reserved = append(reserved, item)
 	}
 	return nil
 }

@@ -167,12 +167,26 @@ func TestProductService_GetBySlug_Success(t *testing.T) {
 
 	prodID := uuid.New()
 	store.On("GetBySlug", mock.Anything, "chemise-ete").
-		Return(&interfaces.Product{ID: prodID, Slug: "chemise-ete"}, nil)
+		Return(&interfaces.Product{ID: prodID, Slug: "chemise-ete", IsActive: true}, nil)
 	store.On("IncrementViewCount", mock.Anything, prodID.String()).Return(nil)
 
 	got, err := svc.GetBySlug(context.Background(), "chemise-ete")
 	require.NoError(t, err)
 	assert.Equal(t, "chemise-ete", got.Slug)
+}
+
+func TestProductService_GetBySlug_Inactive(t *testing.T) {
+	t.Parallel()
+	store := new(MockProductStore)
+	svc := NewProductService(store, nil)
+
+	store.On("GetBySlug", mock.Anything, "archive").
+		Return(&interfaces.Product{ID: uuid.New(), Slug: "archive", IsActive: false}, nil)
+
+	_, err := svc.GetBySlug(context.Background(), "archive")
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, errs.ErrNoSuchEntity))
+	store.AssertNotCalled(t, "IncrementViewCount")
 }
 
 func TestProductService_GetBySlug_NotFound(t *testing.T) {

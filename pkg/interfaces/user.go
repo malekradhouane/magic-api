@@ -40,6 +40,7 @@ type User struct {
 	IsSuperuser   bool `gorm:"default:false" json:"is_superuser"`
 
 	// Security
+	SessionVersion      string     `gorm:"type:uuid;default:gen_random_uuid()" json:"-"`
 	MFAEnabled          bool       `gorm:"default:false" json:"mfa_enabled"`
 	MFASecret           string     `gorm:"type:varchar(100)" json:"-"`
 	LastPasswordChange  *time.Time `json:"last_password_change"`

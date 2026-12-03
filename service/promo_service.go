@@ -222,6 +222,9 @@ func (ps *PromoService) Validate(ctx context.Context, code string, subtotal floa
 		}, nil
 	}
 
+	if userID == "" && promo.PerUserLimit != nil {
+		return &api.ValidatePromoResponse{Valid: false, Message: "Connexion requise pour ce code promo"}, nil
+	}
 	if userID != "" && promo.PerUserLimit != nil {
 		usedCount, err := ps.store.CountUserUsage(ctx, promo.ID.String(), userID)
 		if err != nil {
@@ -276,6 +279,14 @@ func (ps *PromoService) MarkUsed(ctx context.Context, promo *interfaces.PromoCod
 		return err
 	}
 	return ps.store.IncrementUsage(ctx, promo.ID.String())
+}
+
+// ReleaseByOrder returns the promo quota consumed by a cancelled order.
+func (ps *PromoService) ReleaseByOrder(ctx context.Context, orderID string) error {
+	if strings.TrimSpace(orderID) == "" {
+		return nil
+	}
+	return ps.store.ReleaseByOrder(ctx, orderID)
 }
 
 // List returns all promo codes (admin)

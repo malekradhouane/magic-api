@@ -3,7 +3,9 @@ package handler
 import (
 	"errors"
 	"fmt"
+	jwt "github.com/appleboy/gin-jwt/v2"
 	"net/http"
+	"strings"
 
 	"github.com/asaskevich/govalidator"
 	"github.com/gin-gonic/gin"
@@ -82,7 +84,7 @@ func (uh *UserHandler) SetupUsersRoutes(g *gin.RouterGroup) *gin.RouterGroup {
 	superAdminUsers := g.Group("/" + endpoint)
 	{
 		superAdminUsers.Use(uh.auth)
-		superAdminUsers.Use(middleware.RequireAdmin())
+		superAdminUsers.Use(middleware.RequireSuperAdmin())
 		superAdminUsers.POST("/admins", uh.CreateAdmin)
 	}
 
@@ -198,6 +200,11 @@ func (uh *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
+	actor, _ := jwt.ExtractClaims(c)["id"].(string)
+	if actor != id && !uh.mayManage(c, id) {
+		return
+	}
+
 	var req api.UpdateUserSelfRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpresp.NewError(c, http.StatusBadRequest, fmt.Errorf("invalid request body: %v", err))
@@ -215,6 +222,30 @@ func (uh *UserHandler) UpdateUser(c *gin.Context) {
 	}
 
 	httpresp.NewResult(c, http.StatusOK, updatedUser)
+}
+
+func (uh *UserHandler) mayManage(c *gin.Context, id string) bool {
+	target, err := uh.userService.GetUser(c.Request.Context(), id)
+	if err != nil {
+		httpresp.FromError(c, err)
+		return false
+	}
+	callerRole, _ := jwt.ExtractClaims(c)["role"].(string)
+	if !canManageRole(callerRole, target.Role) {
+		httpresp.NewErrorMessage(c, http.StatusForbidden, "protected administrator account")
+		return false
+	}
+	return true
+}
+
+func canManageRole(actor, target string) bool {
+	if !middleware.IsAdminRole(actor) {
+		return false
+	}
+	if !middleware.IsAdminRole(target) {
+		return true
+	}
+	return strings.EqualFold(target, "admin") && (strings.EqualFold(actor, "root") || strings.EqualFold(actor, "superadmin"))
 }
 
 // AdminUpdateUser handles PATCH /users/:id/admin and accepts the privileged
@@ -238,12 +269,22 @@ func (uh *UserHandler) AdminUpdateUser(c *gin.Context) {
 		return
 	}
 
+	if !uh.mayManage(c, id) {
+		return
+	}
 	var req api.UpdateUserRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		httpresp.NewError(c, http.StatusBadRequest, fmt.Errorf("invalid request body: %v", err))
 		return
 	}
 
+	if req.IsSuperuser != nil {
+		role, _ := jwt.ExtractClaims(c)["role"].(string)
+		if role != "superadmin" && role != "root" {
+			httpresp.NewErrorMessage(c, http.StatusForbidden, "superadmin required")
+			return
+		}
+	}
 	updatedUser, err := uh.userService.UpdateUser(c.Request.Context(), id, &req)
 	if err != nil {
 		if errors.Is(err, errs.ErrNoSuchEntity) {
@@ -308,7 +349,7 @@ func (uh *UserHandler) GetCustomers(c *gin.Context) {
 
 // CreateAdmin creates a new user with the admin role.
 // @Summary Create an admin user
-// @Description Create a new user with admin role (admin-only)
+// @Description Create a new user with admin role (superadmin only)
 // @Tags users
 // @Accept json
 // @Produce json
@@ -366,6 +407,9 @@ func (uh *UserHandler) DeleteUser(c *gin.Context) {
 		return
 	}
 
+	if !uh.mayManage(c, id) {
+		return
+	}
 	err := uh.userService.DeleteUser(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, errs.ErrNoSuchEntity) {

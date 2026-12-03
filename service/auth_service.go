@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -29,6 +31,14 @@ type AuthIdentity struct {
 	PasswordHash string // Only for password provider
 	CreatedAt    time.Time
 	UpdatedAt    time.Time
+}
+
+// ErrExistingAccountMethod is returned when OAuth must not take over a local account.
+var ErrExistingAccountMethod = errors.New("sign in with the existing account method")
+
+func tokenDigest(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
 }
 
 // AuthService handles authentication operations
@@ -163,51 +173,42 @@ func (as *AuthService) SignUpWithPassword(ctx context.Context, req *api.SignUpRe
 	}, nil
 }
 
-// SignUpWithOAuth creates or links OAuth authentication
+// SignUpWithOAuth signs in by provider subject or registers a new account.
 func (as *AuthService) SignUpWithOAuth(ctx context.Context, req *api.SignUpRequest) (*SignUpResult, error) {
-	email := strings.ToLower(req.Email)
-
-	// First, try to find user by email
-	user, err := as.userStore.GetUserByEmail(ctx, email)
-	if err != nil && !errs.IsNoSuchEntityError(err) {
-		return nil, fmt.Errorf("failed to check user existence: %w", err)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" || req.ProviderID == "" || req.Provider == "" {
+		return nil, errors.New("incomplete OAuth identity")
 	}
-
+	user, err := as.userStore.FindByProviderID(ctx, req.Provider, req.ProviderID)
+	if err != nil && !errs.IsNoSuchEntityError(err) {
+		return nil, err
+	}
 	isNewUser := user == nil
-
 	if isNewUser {
-		// Create new user for OAuth
-		user = &interfaces.User{
-			Email:      email,
-			Username:   req.Username,
-			FirstName:  req.FirstName,
-			LastName:   req.LastName,
-			AvatarURL:  req.AvatarURL,
-			Provider:   req.Provider,
-			ProviderID: &req.ProviderID,
-			Role:       "user",
-			CreatedAt:  time.Now(),
+		existing, lookupErr := as.userStore.GetUserByEmail(ctx, email)
+		if lookupErr != nil && !errs.IsNoSuchEntityError(lookupErr) {
+			return nil, lookupErr
 		}
-
-		user, err = as.userStore.CreateUser(ctx, user, "", "user")
+		if existing != nil {
+			return nil, ErrExistingAccountMethod
+		}
+		if !req.ProviderVerifiedEmail {
+			return nil, errors.New("verified email required")
+		}
+		username := strings.TrimSpace(req.Username)
+		if username == "" {
+			username = email
+		}
+		user, err = as.userStore.CreateUser(ctx, &interfaces.User{
+			Email: email, EmailVerified: req.ProviderVerifiedEmail, Username: username,
+			FirstName: req.FirstName, LastName: req.LastName, AvatarURL: req.AvatarURL,
+			Provider: req.Provider, ProviderID: &req.ProviderID, Role: "user", IsActive: true,
+		}, "", "user")
 		if err != nil {
-			return nil, fmt.Errorf("failed to create user: %w", err)
+			return nil, err
 		}
-	} else {
-		// Update existing user with OAuth info if not already set
-		if user.Provider == "" || user.Provider == "password" {
-			updateFields := map[string]interface{}{
-				"provider":    req.Provider,
-				"provider_id": &req.ProviderID,
-			}
-			if req.AvatarURL != "" && user.AvatarURL == "" {
-				updateFields["avatar_url"] = req.AvatarURL
-			}
-
-			if _, err := as.userStore.UpdateUserFields(ctx, user.ID.String(), updateFields); err != nil {
-				return nil, fmt.Errorf("failed to link OAuth provider: %w", err)
-			}
-		}
+	} else if !user.IsActive || user.DeletedAt != nil {
+		return nil, errors.New("account unavailable")
 	}
 
 	as.logger.WithFields(logrus.Fields{
@@ -233,6 +234,9 @@ func (as *AuthService) AuthenticateWithPassword(ctx context.Context, email, pass
 		return nil, fmt.Errorf("user does not have password authentication")
 	}
 
+	if !user.IsActive || user.DeletedAt != nil {
+		return nil, errs.ErrNoSuchEntity
+	}
 	if err := encrypt.VerifyPassword(user.PasswordHash, password); err != nil {
 		return nil, err
 	}
@@ -274,7 +278,7 @@ func (as *AuthService) generateActivationToken(ctx context.Context, userID strin
 
 	validationToken := &interfaces.ValidationToken{
 		UserID:    userUUID,
-		Token:     token,
+		Token:     tokenDigest(token),
 		TokenType: "activation",
 		ExpiredAt: expiration,
 	}
@@ -301,7 +305,7 @@ func (as *AuthService) generatePasswordResetToken(ctx context.Context, userID st
 	// This is a simple approach - in production you might want to track them better
 	validationToken := &interfaces.ValidationToken{
 		UserID:    userUUID,
-		Token:     token,
+		Token:     tokenDigest(token),
 		TokenType: "password_reset",
 		ExpiredAt: expiration,
 	}
@@ -354,6 +358,11 @@ func (as *AuthService) RequestPasswordReset(ctx context.Context, email string, b
 		return nil
 	}
 
+	// A provider-only identity has no local password to recover.
+	if user == nil || user.PasswordHash == "" {
+		return nil
+	}
+
 	// Generate password reset token
 	token, err := as.generatePasswordResetToken(ctx, user.ID.String())
 	if err != nil {
@@ -370,47 +379,23 @@ func (as *AuthService) RequestPasswordReset(ctx context.Context, email string, b
 	return nil
 }
 
-// ResetPassword resets the user's password using the token
+// ResetPassword resets the user's password using the token.
+// The digest is consumed in the same transaction as the password change.
 func (as *AuthService) ResetPassword(ctx context.Context, token, newPassword string) error {
-	validationToken, err := as.userStore.GetValidationToken(ctx, token)
-	if err != nil {
-		return fmt.Errorf("invalid or expired token: %w", err)
-	}
-
-	// Check if this is a password reset token
-	if validationToken.TokenType != "password_reset" {
-		return fmt.Errorf("invalid token type")
-	}
-
-	if time.Now().After(validationToken.ExpiredAt) {
-		// Clean up expired token
-		as.userStore.DeleteValidationToken(ctx, token)
-		return fmt.Errorf("token has expired")
-	}
-
-	// Hash the new password
 	hashedPassword, err := encrypt.Hash(newPassword)
 	if err != nil {
 		return fmt.Errorf("failed to hash password: %w", err)
 	}
-
-	// Update user's password
-	_, err = as.userStore.UpdateUserFields(ctx, validationToken.UserID.String(), map[string]interface{}{
+	err = as.userStore.ConsumeValidationToken(ctx, tokenDigest(token), "password_reset", map[string]interface{}{
 		"password_hash": string(hashedPassword),
 	})
 	if err != nil {
-		return fmt.Errorf("failed to update password: %w", err)
+		if errs.IsNoSuchEntityError(err) {
+			return fmt.Errorf("invalid or expired token")
+		}
+		return err
 	}
-
-	// Delete the token after successful password reset
-	if err := as.userStore.DeleteValidationToken(ctx, token); err != nil {
-		as.logger.WithError(err).Warn("Failed to delete password reset token")
-	}
-
-	as.logger.WithFields(logrus.Fields{
-		"user_id": validationToken.UserID,
-	}).Info("Password reset successfully")
-
+	as.logger.Info("Password reset successfully")
 	return nil
 }
 
@@ -447,35 +432,23 @@ func (as *AuthService) SendActivationEmail(ctx context.Context, user *interfaces
 	return nil
 }
 
-// ActivateAccount activates a user account using the validation token
+// ActivateAccount activates a user account using the validation token.
+// A password-reset token cannot activate an account: the type is part of the consume.
 func (as *AuthService) ActivateAccount(ctx context.Context, token string) error {
-	validationToken, err := as.userStore.GetValidationToken(ctx, token)
-	if err != nil {
-		return fmt.Errorf("invalid or expired token: %w", err)
-	}
-
-	if time.Now().After(validationToken.ExpiredAt) {
-		// Clean up expired token
-		as.userStore.DeleteValidationToken(ctx, token)
-		return fmt.Errorf("token has expired")
-	}
-
-	// Update user email verification status
-	_, err = as.userStore.UpdateUserFields(ctx, validationToken.UserID.String(), map[string]interface{}{
+	err := as.userStore.ConsumeValidationToken(ctx, tokenDigest(token), "activation", map[string]interface{}{
 		"email_verified": true,
 	})
 	if err != nil {
-		return fmt.Errorf("failed to verify email: %w", err)
+		if errs.IsNoSuchEntityError(err) {
+			return fmt.Errorf("invalid or expired token")
+		}
+		return err
 	}
-
-	// Delete the token after successful activation
-	if err := as.userStore.DeleteValidationToken(ctx, token); err != nil {
-		as.logger.WithError(err).Warn("Failed to delete activation token")
-	}
-
-	as.logger.WithFields(logrus.Fields{
-		"user_id": validationToken.UserID,
-	}).Info("Account activated successfully")
-
+	as.logger.Info("Account activated successfully")
 	return nil
+}
+
+func (as *AuthService) RevokeSessions(ctx context.Context, id string) error {
+	_, err := as.userStore.UpdateUserFields(ctx, id, map[string]interface{}{"session_version": uuid.NewString()})
+	return err
 }

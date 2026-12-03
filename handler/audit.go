@@ -25,7 +25,7 @@ func auditLog(c *gin.Context, action string, fields map[string]any) {
 		"actor_role": actorRole,
 		"client_ip":  c.ClientIP(),
 		"method":     c.Request.Method,
-		"path":       c.Request.URL.Path,
+		"path":       c.FullPath(),
 	})
 	for k, v := range fields {
 		entry = entry.WithField(k, v)

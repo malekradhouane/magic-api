@@ -194,10 +194,10 @@ func (rr *ResourcesRegistry) setupStartup() error {
 		cmd := exec.Command(execPre.Command, execPre.Args...)
 		cmd.Dir = execPre.WorkDir
 		cmd.Env = rr.mergeWithEnviron(execPre.Env)
-		output, err := cmd.CombinedOutput()
+		err := cmd.Run()
 		rr.logger.Info("startup execPre", " name=", execPre.Name, " rc=", cmd.ProcessState.ExitCode())
 		if err != nil {
-			rr.logger.Error(err.Error(), " output=", string(output))
+			rr.logger.WithField("command", execPre.Name).Error(err)
 			if !execPre.ContinueOnFailure {
 				return err
 			}
@@ -316,6 +316,18 @@ func (rr *ResourcesRegistry) setupMailer() error {
 func (rr *ResourcesRegistry) setupGinRouter() error {
 
 	rr.http.ginEngine = gin.New()
+	var trusted []string
+	for _, proxy := range strings.Split(os.Getenv("TRUSTED_PROXIES"), ",") {
+		if proxy = strings.TrimSpace(proxy); proxy != "" {
+			trusted = append(trusted, proxy)
+		}
+	}
+	if err := rr.http.ginEngine.SetTrustedProxies(trusted); err != nil {
+		return err
+	}
+	if len(trusted) == 0 && (strings.EqualFold(os.Getenv("ENVIRONMENT"), "production") || strings.EqualFold(os.Getenv("MODE"), "prod")) {
+		rr.logger.Warn("TRUSTED_PROXIES is empty: every visitor shares the proxy address and rate limits apply to the whole site")
+	}
 
 	if ginJWT, err := middleware.NewGinJwt(rr.cman, rr.repository.user); err != nil {
 		return err
@@ -325,7 +337,10 @@ func (rr *ResourcesRegistry) setupGinRouter() error {
 
 	rr.http.ginEngine.Static(PREFIX, FOLDER)
 	rr.http.ginEngine.Use(rr.http.ginJwt.LoggerWithUsername())
-	rr.http.ginEngine.Use(gin.Recovery())
+	rr.http.ginEngine.Use(gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, recovered interface{}) {
+		rr.logger.WithField("route", c.FullPath()).Error("HTTP handler panic")
+		c.AbortWithStatus(500)
+	}))
 	// CORS: restrict to known frontend origins. Set CORS_ALLOWED_ORIGINS env
 	// var as a comma-separated list (e.g. "https://magic.tn,https://admin.magic.tn").
 	// Falls back to permissive localhost origins for local development only.
@@ -346,7 +361,7 @@ func (rr *ResourcesRegistry) setupGinRouter() error {
 
 	corsConfig := cors.Config{
 		AllowMethods:     []string{"GET", "PUT", "POST", "DELETE", "PATCH", "OPTIONS", "HEAD"},
-		AllowHeaders:     []string{"Origin", "Authorization", "Content-Type", "Accept"},
+		AllowHeaders:     []string{"Origin", "Authorization", "Content-Type", "Accept", "X-Order-Token", "Idempotency-Key"},
 		ExposeHeaders:    []string{"Content-Length"},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour,

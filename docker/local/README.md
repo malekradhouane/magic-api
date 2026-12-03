@@ -1,13 +1,3 @@
-# local databases
+# Services locaux
 
-## PostgreSQL
-
-cluster admin:
-    - database: postgres
-    - login: admin
-    - password: magic
-
-magic user:
-    - database: magicdb
-    - login: admin
-    - password: magic
+Depuis la racine de magic-api, copier .env.example vers .env, renseigner les identifiants puis lancer `make local`. PostgreSQL et MinIO utilisent le profil local du fichier deploy/compose.yaml. `make local-down` conserve les volumes.

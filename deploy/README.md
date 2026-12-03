@@ -1,168 +1,28 @@
-# Déploiement MAGIC — Guide pas à pas
+# Déploiement de MAGIC
 
-Guide complet pour mettre MAGIC en production de façon **fiable et sécurisée**, à
-moindre coût, pour une boutique e-commerce (clientèle Tunisie).
+Chaque dépôt publie son image dans GHCR après un push sur `main`. Les pull requests construisent l’image pour vérification. Le Compose de production utilise `magic-api:main`, `magic-front:main` et `magic-admin:main` dans le namespace du propriétaire GitHub. Les tags `sha-<SHA court>` permettent de sélectionner une révision par service.
 
-## Architecture
+Sur le serveur, placer `compose.yaml` et `.env.prod` dans le même dossier. Créer le fichier privé à partir de `.env.prod.example`, avec des secrets aléatoires distincts et les URL HTTPS publiques. Pour des images privées, connecter Docker à ghcr.io avec un compte disposant de la lecture des packages. Pour une installation existante, vérifier le nom du volume PostgreSQL attaché avant le premier démarrage et le renseigner dans `POSTGRES_VOLUME`. Le projet historique du dossier deploy utilise normalement `deploy_postgres_data`. Faire une sauvegarde vérifiée avant les migrations.
 
-```
-                 Cloudflare (gratuit)
-        DNS · CDN · DDoS · WAF · SSL
-        ┌──────────────┬───────────────┬─────────────────┐
-        │              │               │                 │
-  votredomaine.tn  admin.…tn      api.…tn            cdn.…tn
-        │              │               │                 │
- Cloudflare Pages  CF Pages      VPS Hetzner       Cloudflare R2
-  (magic-front)   (magic-admin)  Nginx→API Go      (images produits)
-                                 + PostgreSQL
-                                 (Docker)
+Depuis ce dossier, mettre à jour les services avec les images publiées :
+
+```sh
+docker compose --env-file .env.prod -f compose.yaml pull
+docker compose --env-file .env.prod -f compose.yaml up -d --no-build
+docker compose --env-file .env.prod -f compose.yaml ps
 ```
 
-- **Fronts statiques** (`nuxt generate`) → Cloudflare Pages : gratuit, CDN mondial
-  (POP à Tunis), encaisse le gros du trafic sans toucher le serveur.
-- **API Go + PostgreSQL** → 1 petit VPS Hetzner (**CX22**, ~5 €/mois) : suffisant
-  pour 1000 produits et une clientèle locale.
-- **Images** → Cloudflare R2 (gratuit jusqu'à 10 Go, pas de frais de sortie).
+Le proxy HTTPS de l’hôte relaie l’API vers 127.0.0.1:5002, la boutique vers 127.0.0.1:8080 et le back-office vers 127.0.0.1:8081. Adapter les noms DNS et certificats dans Nginx. Le réseau Compose fixe par défaut la passerelle à 172.30.24.1. Si le sous-réseau est déjà utilisé, adapter MAGIC_DOCKER_SUBNET, MAGIC_DOCKER_GATEWAY et TRUSTED_PROXIES ensemble. Pour une installation existante, arrêter l'ancien Compose et recréer le réseau avec `docker compose --env-file .env.prod -f compose.yaml down` avant la première mise à jour, en conservant les volumes. Utiliser uniquement l’adresse du proxy vue par l’API dans `TRUSTED_PROXIES`. La commande `docker inspect magic-api --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}'` donne la passerelle à vérifier. Le proxy doit remplacer l’en-tête X-Forwarded-For avec l’adresse client validée. Les scripts de pare-feu et de sauvegarde sont dans `scripts/`. Tester le ping de l’API et l’ouverture des deux interfaces après la mise à jour.
 
-### Pourquoi c'est robuste / sûr
-- L'IP du VPS est **cachée** derrière Cloudflare ; 80/443 n'acceptent que les IP
-  Cloudflare (script `02-firewall-cloudflare.sh`).
-- PostgreSQL **jamais exposé** à Internet (réseau Docker interne).
-- SSH par clé uniquement, `fail2ban`, `ufw`, mises à jour auto.
-- Cloudflare absorbe les DDoS et filtre les attaques applicatives (WAF).
+Pour un retour à une version compatible avec le schéma de base courant, régler `API_IMAGE_TAG`, `FRONT_IMAGE_TAG` ou `ADMIN_IMAGE_TAG` sur le tag SHA publié, puis répéter les deux commandes. PostgreSQL conserve son volume. En développement, `make local` démarre uniquement les dépendances locales.
 
----
+La migration 015 impose une reconnexion des utilisateurs. La migration 016 ajoute la clé de déduplication des commandes. La migration 017 invalide les anciens liens d'activation et de récupération. La migration 018 initialise le seuil historique de livraison gratuite à 150 TND. La migration 019 introduit le délai d'expiration des commandes et l'unicité des liens de validation. La déconnexion invalide toutes les sessions du même compte. Les identifiants externes doivent être uniques par fournisseur avant la migration 015.
 
-## 🚀 Démarrer SANS domaine (phase IP — test/validation)
+Les commandes réservent le stock à leur création. Dans le back-office, Paramètres > Commandes permet de régler le délai de confirmation (15 jours par défaut). Au démarrage, puis toutes les heures, l'API annule les commandes encore en attente au-delà du délai et libère leur stock et leur quota de promotion. Le délai s'applique aussi aux commandes existantes. Vérifier les commandes en attente avant la première mise en production. Une commande déjà payée nécessite un traitement de remboursement par le personnel.
 
-Tu n'as pas encore de domaine ? Tu peux commencer dès maintenant avec **juste
-l'IP du VPS** pour valider que tout fonctionne, puis brancher le domaine après.
+Les anciens liens de suivi par téléphone sont désactivés. Le client connecté retrouve ses commandes dans son compte. Pour un invité, le prochain courriel d’expédition inclut un lien signé valable 30 jours.
 
-### Ce qui marche / ce qui attend
-| | Phase IP (maintenant) | Avec domaine (plus tard) |
-|---|---|---|
-| API Go + PostgreSQL | ✅ `http://<IP>:5002` | ✅ `https://api.domaine.tn` |
-| Boutique (front) | ✅ `http://<IP>:8080` | Cloudflare Pages + domaine |
-| Admin | ✅ `http://<IP>:8081` | Cloudflare Pages + domaine |
-| Migrations DB, stock, commandes | ✅ | ✅ |
-| HTTPS / SSL | ❌ (HTTP en clair) | ✅ Let's Encrypt + Cloudflare |
-| Cloudflare (DDoS/WAF/IP cachée) | ❌ | ✅ |
-| Fronts | ✅ Docker sur le VPS | Netlify / Cloudflare Pages + domaine |
-
-> ⚠️ La phase IP sert à **tester**, pas à ouvrir la boutique au public
-> (pas de HTTPS = navigateurs "Non sécurisé", login/paiement en clair).
-> Mets le domaine **avant** l'ouverture réelle.
-
-### Fichiers dédiés à la phase IP
-- `docker-compose.ip.yml` — API + PostgreSQL + front + admin (HTTP sur le VPS)
-- `.env.ip.example` — variables avec `http://<IP>` au lieu du domaine
-- `nginx/magic-api-ip.conf` — (optionnel) proxy HTTP port 80 vers l'API
-- `nginx/magic-front-ip.conf` — nginx du conteneur boutique (CSP phase IP)
-- `nginx/magic-admin-ip.conf` — nginx du conteneur admin (CSP phase IP)
-
-### Procédure phase IP
-1. **Crée et sécurise le VPS** : suis *Étape 1* et *Étape 2* ci-dessous
-   (Hetzner + `01-server-setup.sh`). Tout ça est identique avec ou sans domaine.
-2. **Ouvre les ports dans le firewall** (juste pour la phase test) :
-   ```bash
-   sudo ufw allow 5002/tcp   # API
-   sudo ufw allow 8080/tcp   # boutique
-   sudo ufw allow 8081/tcp   # admin
-   ```
-3. **Lance la stack complète** (API + DB + fronts) :
-   ```bash
-   git clone <ton-repo> ~/MAGIC
-   cd ~/MAGIC/magic-api/deploy
-   cp .env.ip.example .env.ip
-   nano .env.ip            # remplir secrets + remplacer <IP> par l'IP du VPS
-   docker compose -f docker-compose.ip.yml --env-file .env.ip up -d --build
-   docker compose -f docker-compose.ip.yml --env-file .env.ip logs -f
-   ```
-4. **Teste** depuis ton PC :
-   - API : `curl http://<IP>:5002/health`
-   - Boutique : `http://<IP>:8080`
-   - Admin : `http://<IP>:8081`
-
-> **Note** : les URLs `NUXT_PUBLIC_*` sont injectées au **build** Docker. Si tu
-> changes l'IP ou l'URL de l'API, relance avec `--build` pour reconstruire les fronts.
-
-### Tester les fronts pendant la phase IP
-
-**Option A — Fronts sur le VPS (recommandé, inclus dans docker-compose.ip.yml)**
-Tout tourne sur le serveur ; pas de mixed content car tout est en HTTP :
-- Boutique → `http://<IP>:8080`
-- Admin → `http://<IP>:8081`
-- API → `http://<IP>:5002`
-
-**Option B — Fronts en local sur ton PC**
-Sur ton PC, pointe les fronts vers l'API du VPS :
-```bash
-# magic-front
-cd magic-front
-echo "NUXT_PUBLIC_API_BASE_URL=http://<IP>:5002" > .env
-npm install && npm run dev          # http://localhost:3000
-
-# magic-admin (autre terminal)
-cd magic-admin
-echo "NUXT_PUBLIC_API_BASE_URL=http://<IP>:5002" > .env
-npm install && npm run dev          # http://localhost:3001
-```
-Pas de problème de "mixed content" car localhost est traité comme sécurisé.
-Ajoute `http://localhost:3000,http://localhost:3001` dans `CORS_ALLOWED_ORIGINS`.
-
-**Option C — Fronts sur Netlify (sous-domaine HTTPS gratuit)**
-Netlify héberge tes fronts statiques gratuitement avec une URL
-`https://xxx.netlify.app` en HTTPS — **sans que tu aies de domaine**.
-- New site → import depuis GitHub
-- magic-front : *Base directory* `magic-front`, *Build command* `npm run generate`,
-  *Publish directory* `magic-front/.output/public`
-- magic-admin : idem avec `magic-admin`
-- Variables d'env Netlify : `NUXT_PUBLIC_API_BASE_URL`, `NUXT_PUBLIC_R2_BASE_URL`,
-  `NODE_VERSION=20`
-
-> ⚠️ **Piège HTTPS→HTTP** : un front Netlify (HTTPS) qui appelle une API en
-> `http://<IP>` sera **bloqué par le navigateur** (mixed content). Pour utiliser
-> Netlify réellement, il faut une API en HTTPS → c'est le moment de prendre le
-> domaine + Cloudflare. Pour du pur test, préfère l'**Option A (VPS)** ou **Option B (local)**.
-
-### Passer de la phase IP au domaine (plus tard)
-Quand tu achètes le domaine, la migration est rapide :
-1. Ajoute le domaine dans **Cloudflare**, crée l'enregistrement `A api → <IP>` (proxy ON).
-2. Sur le VPS :
-   ```bash
-   sudo ufw delete allow 5002/tcp          # referme les ports de test
-   sudo ufw delete allow 8080/tcp
-   sudo ufw delete allow 8081/tcp
-   docker compose -f docker-compose.ip.yml --env-file .env.ip down
-   cp .env.ip .env.prod                    # puis adapte BASE_URL/CORS en https://…
-   nano .env.prod
-   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
-   ```
-3. Mets en place **Nginx + HTTPS** (*Étape 5*) puis **verrouille sur Cloudflare**
-   (*Étape 6*).
-4. Branche ton domaine custom sur Netlify (ou bascule vers Cloudflare Pages) et
-   mets à jour `CORS_ALLOWED_ORIGINS` avec les URLs finales.
-
-Le reste du guide ci-dessous décrit la configuration **finale avec domaine**.
-
----
-
-## Pré-requis
-- Un domaine (ex. `votredomaine.tn`) — tu l'as déjà.
-- Un compte **Cloudflare** (gratuit) + le domaine ajouté dans Cloudflare
-  (changer les nameservers chez ton registrar pour ceux de Cloudflare).
-- Un compte **Hetzner Cloud**.
-- Le code sur **GitHub** (nécessaire pour Cloudflare Pages).
-
-### Sous-domaines à prévoir (DNS Cloudflare, tous en proxy "orange cloud")
-| Nom | Type | Cible | Usage |
-|-----|------|-------|-------|
-| `votredomaine.tn` | Pages | (auto) | Boutique |
-| `admin` | Pages | (auto) | Admin |
-| `api` | A | IP du VPS | API Go |
-| `cdn` | CNAME | domaine R2 public | Images |
-
----
+Avant la bascule, vérifier les deux identifiants R2 et la clé OpenAI signalés dans l’audit chez leurs fournisseurs, révoquer les anciens secrets et examiner l’activité. Contrôler aussi les journaux antérieurs de l’API, du proxy et des migrations. Toute rotation de la clé de signature invalide également les liens de suivi signés.
 
 ## Étape 1 — Créer le VPS Hetzner
 1. Hetzner Cloud → **New Server**.
@@ -195,30 +55,7 @@ Dans Cloudflare → DNS → ajoute :
 
 SSL/TLS → mode **Full (strict)**.
 
-## Étape 4 — Déployer l'API + PostgreSQL
-Sur le serveur (utilisateur `magic`) :
-```bash
-git clone <ton-repo> ~/MAGIC
-cd ~/MAGIC/deploy
-cp .env.prod.example .env.prod
-nano .env.prod          # remplir TOUS les secrets (voir ci-dessous)
-```
-Génère des secrets forts :
-```bash
-openssl rand -base64 48   # MAGIC_CUSTOMER_SECRET
-openssl rand -base64 32   # GOTH_SESSION_KEY
-openssl rand -base64 32   # POSTGRES_PASSWORD
-```
-Construis/lance la stack (les **migrations** tournent automatiquement au démarrage
-via `storeinit`, voir `magic.yaml › startup.execPre`) :
-```bash
-# Si tu builds localement, dé-commente la section build: dans le compose
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
-docker compose -f docker-compose.prod.yml --env-file .env.prod logs -f magic-api
-```
-L'API écoute sur `127.0.0.1:5002` (jamais exposée directement).
-
-## Étape 5 — Nginx + HTTPS sur le VPS
+## Étape 4 — Nginx + HTTPS sur le VPS
 ```bash
 sudo apt-get install -y nginx certbot python3-certbot-nginx
 sudo cp ~/MAGIC/deploy/nginx/magic-api.conf /etc/nginx/sites-available/
@@ -230,9 +67,9 @@ sudo mkdir -p /var/www/certbot
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d api.votredomaine.tn   # certificat d'origine
 ```
-Teste : `curl https://api.votredomaine.tn/health` (ou un endpoint connu).
+Teste : `curl https://api.votredomaine.tn/ping`.
 
-## Étape 6 — Verrouiller 80/443 sur Cloudflare uniquement
+## Étape 5 — Verrouiller 80/443 sur Cloudflare uniquement
 Une fois que l'API répond via Cloudflare :
 ```bash
 sudo bash ~/MAGIC/deploy/scripts/02-firewall-cloudflare.sh
@@ -240,56 +77,14 @@ sudo ufw status numbered
 ```
 Désormais, seul le trafic Cloudflare atteint le serveur.
 
-## Étape 7 — Stockage images : Cloudflare R2
+## Étape 6 — Stockage images : Cloudflare R2
 1. Cloudflare → R2 → crée le bucket `magic-products`.
 2. Crée un **API Token R2** (Access Key / Secret).
 3. Connecte un domaine public au bucket → `cdn.votredomaine.tn`.
 4. Reporte les valeurs dans `.env.prod` (`R2_*` + `R2_PUBLIC_BASE_URL`) puis
-   `docker compose ... up -d` pour recharger l'API.
+   `docker compose --env-file .env.prod -f compose.yaml up -d --no-build` pour recharger l'API.
 
-## Étape 8 — Déployer les fronts sur Cloudflare Pages
-Pour **chacun** des deux projets (`magic-front`, puis `magic-admin`) :
-
-Cloudflare → **Workers & Pages** → Create → Pages → Connect to Git → choisis le repo.
-
-**magic-front (boutique) — SSR**
-| Réglage | Valeur |
-|---------|--------|
-| Root directory | `magic-front` |
-| Build command | `npm run build` |
-| Output directory | `.output/public` |
-| Variable env | `NUXT_PUBLIC_API_BASE_URL=https://api.votredomaine.tn` |
-| Variable env | `NUXT_PUBLIC_R2_BASE_URL=https://cdn.votredomaine.tn` |
-| Variable env | `NODE_VERSION=20` |
-| Domaine custom | `votredomaine.tn` |
-
-> SSR : Cloudflare Pages détecte Nitro et déploie automatiquement le preset
-> `cloudflare-pages` (worker edge). Les appels API se font aussi côté serveur,
-> donc `NUXT_PUBLIC_API_BASE_URL` **doit** pointer vers l'API publique HTTPS
-> (jamais localhost), sinon le rendu serveur renvoie un 500 au refresh.
-
-**magic-admin — Static (SPA)**
-| Réglage | Valeur |
-|---------|--------|
-| Root directory | `magic-admin` |
-| Build command | `npm run generate` |
-| Output directory | `.output/public` |
-| Variable env | `NUXT_PUBLIC_API_BASE_URL=https://api.votredomaine.tn` |
-| Variable env | `NUXT_PUBLIC_R2_BASE_URL=https://cdn.votredomaine.tn` |
-| Variable env | `NUXT_IMAGE_PROVIDER` | (selon ta config front) |
-| Variable env | `NODE_VERSION=20` |
-| Domaine custom | `admin.votredomaine.tn` |
-
-À chaque `git push`, Cloudflare rebuild et redéploie automatiquement.
-
-## Étape 9 — CORS
-Dans `.env.prod`, `CORS_ALLOWED_ORIGINS` doit lister exactement :
-```
-https://votredomaine.tn,https://admin.votredomaine.tn
-```
-Relance l'API après modification.
-
-## Étape 10 — Sauvegardes automatiques
+## Étape 7 — Sauvegardes automatiques
 ```bash
 chmod +x ~/MAGIC/deploy/scripts/backup-db.sh
 crontab -e
@@ -304,38 +99,6 @@ gunzip -c ~/backups/magicdb-XXXX.sql.gz | \
 
 ---
 
-## Mises à jour applicatives
-```bash
-cd ~/MAGIC && git pull
-cd deploy
-docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
-```
-Les fronts se mettent à jour seuls au `git push` (Cloudflare Pages).
+## Connexion Google et Facebook
 
-## Checklist sécurité (à valider)
-- [ ] `.env`, `.env.prod` **jamais** commités (voir avertissement ci-dessous)
-- [ ] SSH par clé uniquement, root désactivé, fail2ban actif
-- [ ] UFW : 22 ouvert ; 80/443 limités à Cloudflare ; Postgres non exposé
-- [ ] Cloudflare SSL = Full (strict), proxy orange sur tous les enregistrements
-- [ ] Secrets forts (DB, JWT, session) générés aléatoirement
-- [ ] Backups quotidiens + (option) snapshots Hetzner
-- [ ] WAF Cloudflare activé (managed rules)
-
-> ### ⚠️ Avertissement sécurité important
-> Le fichier `magic-api/.env` du repo contient actuellement des **secrets réels
-> en clair** (clés Mailjet, Google OAuth, tokens API, mots de passe). Avant toute
-> mise en production :
-> 1. **Révoque/régénère** toutes ces clés (elles sont compromises dès qu'elles
->    sont dans l'historique git).
-> 2. Retire `.env` du suivi git : `git rm --cached magic-api/.env` et ajoute-le
->    au `.gitignore`.
-> 3. Utilise uniquement `deploy/.env.prod` (non commité) en production.
-
-## Coût mensuel estimé
-| Poste | Coût |
-|-------|------|
-| VPS Hetzner CX22 | ~5 € |
-| Backups Hetzner (option) | ~1 € |
-| Cloudflare (DNS/CDN/WAF/Pages) | 0 € |
-| Cloudflare R2 (<10 Go) | 0 € |
-| **Total** | **~5-6 €/mois** |
+Enregistrer les URL de retour HTTPS du domaine API auprès de chaque fournisseur, au chemin `/api/auth/google/callback` ou `/api/auth/facebook/callback`. Renseigner les mêmes URL dans `.env.prod`, ainsi que `FRONTEND_URL`, puis recréer le service API. Conserver la clé de session OAuth entre les redémarrages.

@@ -8,10 +8,13 @@ import (
 
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
+	jwt4 "github.com/golang-jwt/jwt/v4"
+	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 
 	"github.com/malekradhouane/magic/magic/configmanager"
 	"github.com/malekradhouane/magic/pkg/interfaces"
+	"github.com/malekradhouane/magic/pkg/secret"
 	"github.com/malekradhouane/magic/store/types"
 	"github.com/malekradhouane/magic/utils/httpresp"
 )
@@ -68,17 +71,17 @@ func (x *GinJWT) ResolveSecret() (string, error) {
 	customerConfig := x.cman.Magic().Customer
 
 	// koanf lowercases env-var keys, so check both casings.
-	secret, _ := customerConfig["SECRET"].(string)
-	if secret == "" {
-		secret, _ = customerConfig["secret"].(string)
+	key, _ := customerConfig["SECRET"].(string)
+	if key == "" {
+		key, _ = customerConfig["secret"].(string)
 	}
-	if secret == "" || secret == "change-me-in-production" {
+	if key == "" {
 		return "", ErrJWTSecretMissing
 	}
-	if len(secret) < 32 {
+	if !secret.ValidSigningKey(key) {
 		return "", ErrJWTSecretTooShort
 	}
-	return secret, nil
+	return key, nil
 }
 
 // MiddlewareHandler builds the configured gin-jwt middleware. It returns an
@@ -101,8 +104,13 @@ func (x *GinJWT) MiddlewareHandler() (*jwt.GinJWTMiddleware, error) {
 		IdentityKey: x.IdentityKey,
 		PayloadFunc: func(data interface{}) jwt.MapClaims {
 			if v, ok := data.(*interfaces.Identity); ok {
+				start := v.SessionStart
+				if start == 0 {
+					start = time.Now().Unix()
+				}
 				return jwt.MapClaims{
-					x.IdentityKey:      v.ID,
+					"session_version":  v.SessionVersion,
+					"session_start":    start,
 					"userName":         v.UserName,
 					"firstName":        v.FirstName,
 					"lastName":         v.LastName,
@@ -117,7 +125,9 @@ func (x *GinJWT) MiddlewareHandler() (*jwt.GinJWTMiddleware, error) {
 		},
 		IdentityHandler: func(c *gin.Context) interface{} {
 			claims := jwt.ExtractClaims(c)
-			identity := &interfaces.Identity{}
+			born, _ := claims["session_start"].(float64)
+			identity := &interfaces.Identity{SessionStart: int64(born)}
+			identity.SessionVersion, _ = claims["session_version"].(string)
 			if id, ok := claims["id"].(string); ok {
 				identity.ID = id
 			}
@@ -146,14 +156,25 @@ func (x *GinJWT) MiddlewareHandler() (*jwt.GinJWTMiddleware, error) {
 		},
 		Authenticator: func(c *gin.Context) (interface{}, error) {
 			var creds interfaces.Credential
-			if err := c.ShouldBind(&creds); err != nil {
+			if err := c.ShouldBindJSON(&creds); err != nil {
 				return "", jwt.ErrMissingLoginValues
 			}
 			return x.login(c, creds)
 		},
 		Authorizator: func(data interface{}, c *gin.Context) bool {
-			_, ok := data.(*interfaces.Identity)
-			return ok
+			identity, ok := data.(*interfaces.Identity)
+			if !ok || identity.SessionVersion == "" {
+				return false
+			}
+			if _, err := uuid.Parse(identity.ID); err != nil {
+				return false
+			}
+			born, ok := jwt.ExtractClaims(c)["session_start"].(float64)
+			if !ok || time.Since(time.Unix(int64(born), 0)) > refreshWindow {
+				return false
+			}
+			user, err := x.userStore.Get(c.Request.Context(), identity.ID)
+			return err == nil && user != nil && user.IsActive && user.DeletedAt == nil && user.Role == identity.Role && user.SessionVersion == identity.SessionVersion
 		},
 		Unauthorized: func(c *gin.Context, code int, message string) {
 			httpresp.NewErrorMessage(c, code, message)
@@ -181,16 +202,23 @@ func (x *GinJWT) login(c *gin.Context, creds interfaces.Credential) (*interfaces
 		return nil, err
 	}
 
-	identity := &interfaces.Identity{
-		ID:            user.ID.String(),
-		Email:         user.Email,
-		EmailVerified: user.EmailVerified,
-		UserName:      user.Username,
-		Role:          user.Role,
-		FirstName:     user.FirstName,
-		LastName:      user.LastName,
+	if !user.IsActive || user.DeletedAt != nil {
+		return nil, jwt.ErrFailedAuthentication
 	}
-	return identity, nil
+	return IdentityForUser(user), nil
+}
+
+func IdentityForUser(user *interfaces.User) *interfaces.Identity {
+	return &interfaces.Identity{
+		SessionVersion: user.SessionVersion,
+		ID:             user.ID.String(),
+		Email:          user.Email,
+		EmailVerified:  user.EmailVerified,
+		UserName:       user.Username,
+		Role:           user.Role,
+		FirstName:      user.FirstName,
+		LastName:       user.LastName,
+	}
 }
 
 // LoggerWithUsername logs every HTTP request with the authenticated username
@@ -203,8 +231,6 @@ func (x *GinJWT) LoggerWithUsername() gin.HandlerFunc {
 	log := logrus.New()
 	return func(c *gin.Context) {
 		start := time.Now()
-		path := c.Request.URL.Path
-		raw := c.Request.URL.RawQuery
 
 		c.Next()
 
@@ -220,8 +246,9 @@ func (x *GinJWT) LoggerWithUsername() gin.HandlerFunc {
 		clientIP := c.ClientIP()
 		method := c.Request.Method
 		statusCode := c.Writer.Status()
-		if raw != "" {
-			path = path + "?" + raw
+		path := c.FullPath()
+		if path == "" {
+			path = "[unmatched]"
 		}
 
 		log.Infof(" %v | %3d | %13v | %15s | %-7s %s | %s\n",
@@ -233,5 +260,32 @@ func (x *GinJWT) LoggerWithUsername() gin.HandlerFunc {
 			path,
 			loggedUser,
 		)
+	}
+}
+
+// RefreshSession accepts an expired access token only inside the original session window.
+func RefreshSession(mw *jwt.GinJWTMiddleware) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		token, err := mw.ParseToken(c)
+		if err != nil {
+			var validation *jwt4.ValidationError
+			if !errors.As(err, &validation) || validation.Errors != jwt4.ValidationErrorExpired {
+				mw.Unauthorized(c, 401, "invalid session")
+				return
+			}
+		}
+		claims := jwt.ExtractClaimsFromToken(token)
+		c.Set("JWT_PAYLOAD", claims)
+		identity := mw.IdentityHandler(c)
+		if !mw.Authorizator(identity, c) {
+			mw.Unauthorized(c, 401, "invalid session")
+			return
+		}
+		issued, expiry, err := mw.TokenGenerator(identity)
+		if err != nil {
+			mw.Unauthorized(c, 500, "token generation failed")
+			return
+		}
+		mw.RefreshResponse(c, 200, issued, expiry)
 	}
 }

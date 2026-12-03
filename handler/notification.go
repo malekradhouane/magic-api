@@ -24,29 +24,12 @@ func NewNotificationHandler(hub *sse.Hub, auth gin.HandlerFunc) *NotificationHan
 // SetupRoutes registers the SSE endpoint.
 //
 //	GET /admin/notifications/stream   (admin, SSE)
-//
-// EventSource cannot send custom headers, so the bearer token is accepted via
-// the ?token= query param and promoted to an Authorization header before the
-// standard auth + admin checks run.
 func (h *NotificationHandler) SetupRoutes(g *gin.RouterGroup) {
 	grp := g.Group("")
-	grp.Use(sseQueryToken())
+
 	grp.Use(h.auth)
 	grp.Use(middleware.RequireAdmin())
 	grp.GET("/admin/notifications/stream", h.Stream)
-}
-
-// sseQueryToken copies a ?token= query param into the Authorization header so
-// the existing JWT middleware can validate it.
-func sseQueryToken() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if c.GetHeader("Authorization") == "" {
-			if tok := c.Query("token"); tok != "" {
-				c.Request.Header.Set("Authorization", "Bearer "+tok)
-			}
-		}
-		c.Next()
-	}
 }
 
 // Stream keeps an SSE connection open and forwards every hub message to the client.

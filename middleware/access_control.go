@@ -12,10 +12,7 @@ import (
 )
 
 // DualTokenMiddleware validates Authorization bearer tokens issued either by gin-jwt or an OIDC provider.
-// Order of checks:
-// 1) Try to parse as a gin-jwt token without aborting the request. If valid, set gin-jwt style claims in context and continue.
-// 2) If not valid, try to verify as an OIDC token using the provided verifier. If valid, map essential fields to gin-jwt style claims and continue.
-// 3) Otherwise, fall back to the standard gin-jwt middleware (which may validate cookie-based sessions or return 401).
+// Local bearer tokens pass through the same account and revocation checks as API routes.
 func DualTokenMiddleware(ginAuth *jwt.GinJWTMiddleware, verifier *gatekeeper.Verifier, sessionStore gatekeeper.IdentityStore, ginJWT *GinJWT) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if cookie, err := c.Request.Cookie("magic_session"); err == nil {
@@ -47,19 +44,9 @@ func DualTokenMiddleware(ginAuth *jwt.GinJWTMiddleware, verifier *gatekeeper.Ver
 				}
 			}
 
-			// 2) Try gin-jwt token parsing (non-intrusive)
-			if token, err := ginAuth.ParseToken(c); err == nil && token != nil && token.Valid {
-				claims, err := ginAuth.GetClaimsFromJWT(c)
-				if err == nil {
-					// Normalize by setting the payload where gin-jwt expects it
-					c.Set("JWT_PAYLOAD", claims)
-					c.Next()
-					return
-				}
-			}
 		}
 
-		// 3) Fallback to the standard gin-jwt middleware behavior
+		// Validate the local token, including the current account state.
 		ginAuth.MiddlewareFunc()(c)
 	}
 }

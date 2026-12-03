@@ -154,6 +154,20 @@ func (m *MockProductStore) IncrementVariantStock(ctx context.Context, productID,
 
 type MockOrderStore struct{ mock.Mock }
 
+func (m *MockOrderStore) ExpiredPendingIDs(ctx context.Context, cutoff time.Time, after string, limit int) ([]string, error) {
+	args := m.Called(ctx, cutoff, after, limit)
+	ids, _ := args.Get(0).([]string)
+	return ids, args.Error(1)
+}
+
+func (m *MockOrderStore) InTransaction(ctx context.Context, fn func(context.Context) error) error {
+	return fn(ctx)
+}
+func (m *MockOrderStore) FindCheckout(ctx context.Context, key string) (*interfaces.Order, error) {
+	args := m.Called(ctx, key)
+	order, _ := args.Get(0).(*interfaces.Order)
+	return order, args.Error(1)
+}
 func (m *MockOrderStore) Create(ctx context.Context, order *interfaces.Order, items []interfaces.OrderItem) (*interfaces.Order, error) {
 	args := m.Called(ctx, order, items)
 	if v := args.Get(0); v != nil {
@@ -170,13 +184,6 @@ func (m *MockOrderStore) GetByID(ctx context.Context, id string) (*interfaces.Or
 }
 func (m *MockOrderStore) GetByOrderNumber(ctx context.Context, orderNumber string) (*interfaces.Order, error) {
 	args := m.Called(ctx, orderNumber)
-	if v := args.Get(0); v != nil {
-		return v.(*interfaces.Order), args.Error(1)
-	}
-	return nil, args.Error(1)
-}
-func (m *MockOrderStore) GetByPhone(ctx context.Context, orderID, phone string) (*interfaces.Order, error) {
-	args := m.Called(ctx, orderID, phone)
 	if v := args.Get(0); v != nil {
 		return v.(*interfaces.Order), args.Error(1)
 	}
@@ -294,6 +301,10 @@ func (m *MockPromoStore) Update(ctx context.Context, id string, fields map[strin
 		return v.(*interfaces.PromoCode), args.Error(1)
 	}
 	return nil, args.Error(1)
+}
+func (m *MockPromoStore) ReleaseByOrder(ctx context.Context, orderID string) error {
+	args := m.Called(ctx, orderID)
+	return args.Error(0)
 }
 func (m *MockPromoStore) IncrementUsage(ctx context.Context, promoID string) error {
 	args := m.Called(ctx, promoID)

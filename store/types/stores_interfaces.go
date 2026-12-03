@@ -23,6 +23,7 @@ type UserStore interface {
 	GetUsersByRole(ctx context.Context, role string) ([]*interfaces.User, error)
 	IsEmailTaken(context.Context, string) (bool, error)
 	Authenticate(context.Context, *interfaces.Credential) (*interfaces.User, error)
+	FindByProviderID(ctx context.Context, provider, subject string) (*interfaces.User, error)
 	FindByEmailAndProvider(context.Context, string, string) (*interfaces.User, error)
 	UpdateUser(ctx context.Context, id string, user *interfaces.User) (*interfaces.User, error)
 	UpdateUserFields(ctx context.Context, id string, fields map[string]interface{}) (*interfaces.User, error)
@@ -33,4 +34,5 @@ type UserStore interface {
 	CreateValidationToken(ctx context.Context, token *interfaces.ValidationToken) error
 	GetValidationToken(ctx context.Context, token string) (*interfaces.ValidationToken, error)
 	DeleteValidationToken(ctx context.Context, token string) error
+	ConsumeValidationToken(ctx context.Context, digest, tokenType string, fields map[string]interface{}) error
 }

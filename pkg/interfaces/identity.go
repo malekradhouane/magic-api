@@ -4,6 +4,8 @@ import "time"
 
 // Identity holds authenticated user information data
 type Identity struct {
+	SessionStart     int64  `json:"-"`
+	SessionVersion   string `json:"-"`
 	ID               string `json:"id"`
 	UserName         string `json:"userName"`  // user identifier
 	FirstName        string `json:"firstName"` // first name
