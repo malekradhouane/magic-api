@@ -57,14 +57,15 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Pinned: gosec v2.30+ and govulncheck v1.8+ require Go >= 1.26 (module is 1.25, GOTOOLCHAIN=local).
       - name: Install gosec
-        run: go install github.com/securego/gosec/v2/cmd/gosec@latest
+        run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
 
       - name: Run gosec
         run: gosec -severity high -exclude-generated ./...
 
       - name: Install govulncheck
-        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
 
       - name: Run govulncheck
         run: govulncheck ./...

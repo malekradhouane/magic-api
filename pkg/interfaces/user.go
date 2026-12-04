@@ -48,7 +48,7 @@ type User struct {
 	LockedUntil         *time.Time `json:"-"`
 
 	// Metadata
-	Metadata *map[string]interface{} `gorm:"type:jsonb" json:"metadata,omitempty"`
+	Metadata JSONMap `gorm:"type:jsonb" json:"metadata,omitempty"`
 }
 
 // BeforeCreate is a hook that runs before creating a user

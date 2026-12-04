@@ -17,5 +17,5 @@ type Merchant struct {
 	WebsiteURL *string         `gorm:"type:text" json:"website_url,omitempty"`
 	LogoURL    *string         `gorm:"type:text" json:"logo_url,omitempty"`
 	IsActive   bool            `gorm:"not null;default:true;index" json:"is_active"`
-	Metadata   *map[string]any `gorm:"type:jsonb" json:"metadata,omitempty"`
+	Metadata   JSONMap `gorm:"type:jsonb" json:"metadata,omitempty"`
 }
