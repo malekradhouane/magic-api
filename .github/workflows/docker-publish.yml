@@ -1,10 +1,7 @@
 name: Build and Publish Docker image
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_call:
 
 concurrency:
   group: publish-${{ github.ref }}
@@ -17,52 +14,12 @@ env:
 jobs:
   docker:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:15-alpine
-        env:
-          POSTGRES_USER: magic_test
-          POSTGRES_PASSWORD: local_ci_only
-          POSTGRES_DB: magic_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U magic_test"
-          --health-interval 5s --health-timeout 3s --health-retries 10
     permissions:
       contents: read
       packages: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
-
-      - uses: actions/setup-go@v6
-        with:
-          go-version-file: go.mod
-      - name: Apply migrations to the CI database
-        working-directory: cmd/_storeinit
-        env:
-          STOREINIT_CONFIG: config.yaml
-          MAGIC_MIGRATIONS_SOURCE: file://${{ github.workspace }}/migrations/pg/magic
-          DB_HOST: localhost
-          DB_PORT: "5432"
-          DB_NAME: magic_test
-          DB_LOGIN: magic_test
-          DB_PASSWORD: local_ci_only
-          MAGIC_PG_SSLMODE: disable
-        run: |
-          previous_schema=$(mktemp -d)
-          cp "$GITHUB_WORKSPACE"/migrations/pg/magic/0{01..18}_*.sql "$previous_schema/"
-          MAGIC_MIGRATIONS_SOURCE="file://$previous_schema" go run . --up
-          go run . --up
-
-      - name: Test API
-        env:
-          MAGIC_TEST_POSTGRES_DSN: postgres://magic_test:local_ci_only@localhost:5432/magic_test?sslmode=disable
-        run: go test -race ./...
-      - name: Test migrations
-        working-directory: cmd/_storeinit
-        run: go test ./...
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4

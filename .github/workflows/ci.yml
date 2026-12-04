@@ -2,9 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -15,29 +13,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "stable"
+          go-version-file: go.mod
           cache: true
 
-      - name: Check formatting (gofmt)
+      - name: Determine lint base
+        id: base
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          LINT_START: a70d80c8c3ec508c33490612da54f5fdff8b798a
         run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "$unformatted" ]; then
-            echo "::error::The following files are not formatted:"
-            echo "$unformatted"
-            exit 1
+          if [[ -z "$BEFORE" || "$BEFORE" =~ ^0+$ ]]; then
+            BEFORE=$(git merge-base HEAD "origin/$DEFAULT_BRANCH")
           fi
-
-      - name: Run go vet
-        run: go vet ./...
+          base=$(git merge-base HEAD "$BEFORE")
+          # Do not re-lint pre-CI changes when dev is merged into main.
+          if git merge-base --is-ancestor "$LINT_START" HEAD &&
+             git merge-base --is-ancestor "$base" "$LINT_START"; then
+            base="$LINT_START"
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
 
       - name: Install golangci-lint
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.5.0
-          args: --timeout=5m
+          version: v2.12.2
+          args: --new-from-rev=${{ steps.base.outputs.sha }} --timeout=5m
 
   security:
     name: Security
@@ -47,7 +54,7 @@ jobs:
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "stable"
+          go-version-file: go.mod
           cache: true
 
       - name: Install gosec
@@ -65,12 +72,24 @@ jobs:
   test:
     name: Tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: magic_test
+          POSTGRES_PASSWORD: local_ci_only
+          POSTGRES_DB: magic_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U magic_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v5
 
       - uses: actions/setup-go@v6
         with:
-          go-version: "stable"
+          go-version-file: go.mod
           cache: true
 
       - name: Download dependencies
@@ -79,8 +98,31 @@ jobs:
       - name: Build
         run: go build ./...
 
+      - name: Apply migrations to the CI database
+        working-directory: cmd/_storeinit
+        env:
+          STOREINIT_CONFIG: config.yaml
+          MAGIC_MIGRATIONS_SOURCE: file://${{ github.workspace }}/migrations/pg/magic
+          DB_HOST: localhost
+          DB_PORT: "5432"
+          DB_NAME: magic_test
+          DB_LOGIN: magic_test
+          DB_PASSWORD: local_ci_only
+          MAGIC_PG_SSLMODE: disable
+        run: |
+          previous_schema=$(mktemp -d)
+          cp "$GITHUB_WORKSPACE"/migrations/pg/magic/0{01..18}_*.sql "$previous_schema/"
+          MAGIC_MIGRATIONS_SOURCE="file://$previous_schema" go run . --up
+          go run . --up
+
       - name: Run tests with race detector
-        run: go test ./... -race -count=1 -coverprofile=coverage.out -covermode=atomic
+        env:
+          MAGIC_TEST_POSTGRES_DSN: postgres://magic_test:local_ci_only@localhost:5432/magic_test?sslmode=disable
+        run: go test ./... -vet=off -race -count=1 -coverprofile=coverage.out -covermode=atomic
+
+      - name: Test migration module
+        working-directory: cmd/_storeinit
+        run: go test ./... -race -count=1
 
       - name: Display coverage summary
         run: go tool cover -func=coverage.out | tail -1
@@ -91,4 +133,13 @@ jobs:
           name: coverage
           path: coverage.out
           retention-days: 7
+
+  docker:
+    needs: [lint, security, test]
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'pull_request' && github.base_ref == 'main')
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
 
