@@ -215,6 +215,12 @@ func main() {
 	statsService := service.NewStatsService(store.Stats(), settingsService, rr.logger)
 	statsHandler := handler.NewStatsHandler(statsService, authMiddleware.MiddlewareFunc())
 	statsHandler.SetupRoutes(api)
+	aiService := service.NewAIService(context.Background())
+	if rr.stores.r2Client != nil {
+		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService, rr.stores.r2Client)
+	} else {
+		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService)
+	}
 
 	// Application settings (admin only)
 	settingsHandler := handler.NewSettingsHandler(settingsService, authMiddleware.MiddlewareFunc())
@@ -249,8 +255,8 @@ func main() {
 	}
 
 	// Starts up server with hardened timeouts to mitigate Slowloris-style
-	// attacks and resource exhaustion. Values are intentionally conservative
-	// for a JSON API; bump WriteTimeout when serving large file downloads.
+	// attacks and resource exhaustion. WriteTimeout leaves room for the
+	// catalogue assistant, which may wait on the provider before writing.
 	httpConfig := itconfig.HttpServer
 	listenAddr := fmt.Sprintf("%s:%d", httpConfig.Listen, httpConfig.Port)
 	srv := &http.Server{
@@ -258,9 +264,10 @@ func main() {
 		Handler:           r,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 20, // 1 MiB
+		// Covers the catalogue assistant, whose handler may wait up to 25s on the provider.
+		WriteTimeout:   45 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 1 << 20, // 1 MiB
 	}
 	go func() {
 		if httpConfig.TLS {
