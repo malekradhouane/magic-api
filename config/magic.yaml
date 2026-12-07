@@ -69,6 +69,17 @@ r2:
   public_base_url: ""
   presign_ttl_seconds: 900
 
+# OpenAI-compatible chat API. Swap provider by changing model and base_url.
+# The key is read from MAGIC_AI_API_KEY and is never stored here.
+ai:
+  api_key: ""
+  model: "gemini-3.5-flash"
+  base_url: "https://api.mammouth.ai/v1"
+  # Optional contractual rates for Business Analyst cost estimates.
+  pricing_model: ""
+  input_usd_per_million: 0
+  output_usd_per_million: 0
+
 logging:
   level: error
   formatter: json # either 'text' or 'json'

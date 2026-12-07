@@ -32,8 +32,9 @@ services:
       ENV: production
       ENVIRONMENT: ${ENVIRONMENT:-production}
       GIN_MODE: ${GIN_MODE:-release}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      MAGIC_AI_MODEL: ${MAGIC_AI_MODEL:-googleai/gemini-flash-latest}
+      MAGIC_AI_API_KEY: ${MAGIC_AI_API_KEY:-}
+      MAGIC_AI_MODEL: ${MAGIC_AI_MODEL:-}
+      MAGIC_AI_BASE_URL: ${MAGIC_AI_BASE_URL:-}
 
       STORAGES_POSTGRESQL_HOST: postgres
       STORAGES_POSTGRESQL_PORT: 5432

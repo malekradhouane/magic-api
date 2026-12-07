@@ -17,7 +17,6 @@ import (
 )
 
 func TestAIRoutesAccess(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "")
 	r := gin.New()
 	SetupAIRoutes(r.Group("/api"), func(c *gin.Context) {
 		role := c.GetHeader("X-Test-Role")
@@ -26,7 +25,7 @@ func TestAIRoutesAccess(t *testing.T) {
 			return
 		}
 		c.Set("JWT_PAYLOAD", jwt.MapClaims{"role": role})
-	}, service.NewAIService(context.Background()))
+	}, service.NewAIService(service.ProviderConfig{}))
 	for _, tc := range []struct {
 		method, route, role string
 		status              int
@@ -36,6 +35,9 @@ func TestAIRoutesAccess(t *testing.T) {
 		{"GET", "/status", "admin", 200},
 		{"GET", "/status", "root", 200},
 		{"GET", "/status", "superadmin", 200},
+		{"GET", "/usage", "", 401},
+		{"GET", "/usage", "user", 403},
+		{"GET", "/usage", "admin", 503},
 		{"POST", "/product-draft", "", 401},
 		{"POST", "/product-draft", "user", 403},
 		{"POST", "/product-draft", "admin", 503},

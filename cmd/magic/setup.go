@@ -273,6 +273,20 @@ func applyMailjetEnvOverrides(cfg *configmanager.MailjetConfig) {
 	}
 }
 
+// applyAIEnvOverrides fills the OpenAI-compatible client from the environment.
+// Koanf turns MAGIC_AI_API_KEY into ai.api.key, which does not match api_key.
+func applyAIEnvOverrides(cfg *configmanager.AIConfig) {
+	if v := strings.TrimSpace(os.Getenv("MAGIC_AI_API_KEY")); v != "" {
+		cfg.APIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MAGIC_AI_MODEL")); v != "" {
+		cfg.Model = v
+	}
+	if v := strings.TrimSpace(os.Getenv("MAGIC_AI_BASE_URL")); v != "" {
+		cfg.BaseURL = v
+	}
+}
+
 func (rr *ResourcesRegistry) setupMailer() error {
 	emailConfig := rr.cman.Magic().Email
 	applyMailjetEnvOverrides(&emailConfig.Mailjet)

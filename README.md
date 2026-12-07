@@ -47,15 +47,21 @@ Swagger UI: `http://localhost:5002/swagger/index.html`
 
 ## Development
 
-### Genkit (assistant catalogue)
+### Assistant catalogue
 
-The optional AI assistant uses Genkit Go and Gemini. Set the following variables
-in the API environment, then restart the API:
+The optional assistant calls any OpenAI-compatible chat API. Provider, model
+and key come from configuration. Restart the API after changing them.
 
 ```dotenv
-GEMINI_API_KEY=your-server-side-key
-MAGIC_AI_MODEL=googleai/gemini-flash-latest
+MAGIC_AI_API_KEY=your-server-side-key
+MAGIC_AI_MODEL=gemini-3.5-flash
+MAGIC_AI_BASE_URL=https://api.mammouth.ai/v1
 ```
+
+`config/magic.yaml` holds the same `ai.model` and `ai.base_url` fields. An
+environment variable overrides the file. Point `base_url` at another
+`/v1` endpoint (OpenAI, OpenRouter, …) and set `model` to that provider's
+model id. No code change is required.
 
 Without a key, the API starts normally and the assistant is disabled. The admin
 page `/assistant` checks `GET /api/admin/ai/status` and sends product details to
@@ -72,6 +78,16 @@ JPEG and PNG only. The API reads catalogue images from the configured R2 bucket
 then returns structured suggestions for empty fields. The administrator chooses
 which suggestions to apply; the normal product save remains a separate action.
 Prices, SKU, stock, sizes and publication status are not generated from images.
+
+Migration `020_ai_usage` creates the usage ledger and AI settings. In the admin,
+open Settings → IA to enable/disable generations and change the default shared
+daily quota (200 requests, reset at midnight UTC) and per-user rolling minute
+quota (5). Both text and photo workflows consume the same quotas. PostgreSQL
+serializes admission across replicas; unsuccessful attempts also count. The
+`GET /api/admin/ai/usage` endpoint reports daily/monthly request counts and
+provider-reported input, output and reasoning tokens. Prompts and images are
+not stored in this ledger. Missing token metrics are not estimated; the usage
+view is not an invoice or a monetary spending limit.
 
 ### Run tests
 
@@ -101,3 +117,13 @@ docker build -t magic-api:latest .
 docker run --env-file .env -p 5002:5002 magic-api:latest
 ```
 
+
+### Business Analyst dans Magic Admin
+
+La page **Analyse commerciale** appelle `POST /api/admin/ai/business-analyst` avec une question et un mois terminé au format `YYYY-MM` (fuseau Africa/Tunis). Les questions proposées déclenchent directement un rapport. Une question libre peut déclencher une classification Genkit, limitée à un appel et 32 tokens de sortie. Le fournisseur reçoit uniquement la question et la liste des intentions. Chaque rapport est soumis aux quotas IA partagés et à un délai de 12 secondes.
+
+Le total des ventes correspond aux commandes en TND hors annulations, après remise et livraison incluse. Le classement des produits utilise les quantités. Les vues sont cumulées depuis le début du suivi. Le rapport de stock utilise le stock disponible au moment de la demande. Les suggestions commerciales sont des hypothèses à tester.
+
+Le journal `ai_usage` enregistre les appels sous `businessAnalyst`. Appliquer la migration 020 avant utilisation. Pour estimer le coût par réponse, renseigner dans la section `ai` de la configuration le modèle tarifé (`pricing_model`) et ses tarifs contractuels en USD par million de tokens (`input_usd_per_million` et `output_usd_per_million`).
+
+Les suites Go et Nuxt existantes exécutent les tests de l’agent. La CI Go fournit `MAGIC_TEST_POSTGRES_DSN` au test `TestPostgresAnalystReports`. Une évaluation facultative des intentions sur le modèle réel utilise quatre questions synthétiques et consomme des tokens. Avec les variables fournisseur `MAGIC_AI_API_KEY`, `MAGIC_AI_MODEL` et `MAGIC_AI_BASE_URL` configurées, lancer `MAGIC_ANALYST_LIVE_EVAL=1 go test ./service -run TestAnalystLiveIntentEvaluation -count=1 -v`.

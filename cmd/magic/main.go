@@ -21,6 +21,7 @@ import (
 	"github.com/malekradhouane/magic/pkg/sse"
 	"github.com/malekradhouane/magic/service"
 	"github.com/malekradhouane/magic/store"
+	"github.com/malekradhouane/magic/store/postgres"
 	"github.com/malekradhouane/magic/utils/httpresp"
 )
 
@@ -215,7 +216,17 @@ func main() {
 	statsService := service.NewStatsService(store.Stats(), settingsService, rr.logger)
 	statsHandler := handler.NewStatsHandler(statsService, authMiddleware.MiddlewareFunc())
 	statsHandler.SetupRoutes(api)
-	aiService := service.NewAIService(context.Background())
+	aiCfg := rr.cman.Magic().AI
+	applyAIEnvOverrides(&aiCfg)
+	aiService := service.NewAIService(service.ProviderConfig{
+		APIKey:  aiCfg.APIKey,
+		Model:   aiCfg.Model,
+		BaseURL: aiCfg.BaseURL,
+	})
+	aiService.SetControl(service.NewAIControl(settingsService, postgres.NewAIUsageStore(rr.stores.postgresClient.Session().GetDB()), aiCfg.Model))
+	businessAnalyst := service.NewBusinessAnalyst(aiService, postgres.NewAnalystStore(rr.stores.postgresClient.Session().GetDB()))
+	businessAnalyst.SetPricing(aiCfg.PricingModel, aiCfg.InputUSDPerMillion, aiCfg.OutputUSDPerMillion)
+	handler.SetupBusinessAnalyst(api, authMiddleware.MiddlewareFunc(), businessAnalyst)
 	if rr.stores.r2Client != nil {
 		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService, rr.stores.r2Client)
 	} else {

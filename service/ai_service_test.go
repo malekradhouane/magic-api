@@ -4,63 +4,58 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+
 	"testing"
 
-	"github.com/firebase/genkit/go/ai"
-	"github.com/firebase/genkit/go/core"
-	"github.com/firebase/genkit/go/genkit"
 	"github.com/stretchr/testify/require"
 )
 
-func TestAIServiceInitPanicDisablesAssistant(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "test-key")
-	original := startGenkit
-	t.Cleanup(func() { startGenkit = original })
-	startGenkit = func(context.Context, string, string) *AIService {
-		panic("genkit down")
-	}
-	s := NewAIService(context.Background())
+func TestAIServiceDisabled(t *testing.T) {
+	s := NewAIService(ProviderConfig{})
 	require.False(t, s.Enabled())
 	require.False(t, s.PhotoEnabled())
-}
-
-func TestAIServiceDisabled(t *testing.T) {
-	t.Setenv("GEMINI_API_KEY", "")
-	s := NewAIService(context.Background())
-	if s.Enabled() {
-		t.Fatal("AI must be disabled without credentials")
-	}
 	if _, err := s.Draft(context.Background(), ProductDraftInput{Name: "Chemise"}); err == nil {
 		t.Fatal("expected unavailable error")
 	}
 }
 
-func TestAIServiceGenkitFlow(t *testing.T) {
-	t.Setenv("GENKIT_ENV", "prod")
-	ctx := context.Background()
-	const model = "test/catalogue"
-	g := genkit.Init(ctx, genkit.WithDefaultModel(model))
-	calls := 0
-	genkit.DefineModel(g, model, &ai.ModelOptions{Supports: &ai.ModelSupports{SystemRole: true, Multiturn: true}},
-		func(_ context.Context, req *ai.ModelRequest, _ core.StreamCallback[*ai.ModelResponseChunk]) (*ai.ModelResponse, error) {
-			calls++
-			require.Len(t, req.Messages, 2)
-			require.Equal(t, ai.RoleSystem, req.Messages[0].Role)
-			require.Contains(t, req.Messages[0].Text(), "Ne fabrique aucune caractéristique")
-			require.Equal(t, ai.RoleUser, req.Messages[1].Role)
-			require.Equal(t, "Nom : Chemise\nDétails : Lin", req.Messages[1].Text())
-			require.Empty(t, req.Tools)
-			config, err := json.Marshal(req.Config)
-			require.NoError(t, err)
-			require.JSONEq(t, `{"maxOutputTokens":2048}`, string(config))
-			return &ai.ModelResponse{Message: ai.NewModelTextMessage("Description de la chemise"), FinishReason: ai.FinishReasonStop}, nil
-		})
-	s := newAIServiceWithGenkit(g)
+func TestAIServiceRejectsIncompleteProvider(t *testing.T) {
+	s := NewAIService(ProviderConfig{APIKey: "key", Model: "gemini-3.5-flash"})
+	require.False(t, s.Enabled())
+	s = NewAIService(ProviderConfig{APIKey: "key", Model: "gemini-3.5-flash", BaseURL: "file:///tmp"})
+	require.False(t, s.Enabled())
+}
+
+func TestAIServiceChatCompletion(t *testing.T) {
+	var got chatRequest
+	var auth string
+	provider := testProvider(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/v1/chat/completions", r.URL.Path)
+		auth = r.Header.Get("Authorization")
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(body, &got))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Description de la chemise"}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":5}}}`))
+	})
+
+	s := NewAIService(ProviderConfig{APIKey: "secret", Model: "gemini-3.5-flash", BaseURL: "https://provider.test/v1"})
+	s.client.http.Transport = provider
 	require.True(t, s.Enabled())
-	result, err := s.Draft(ctx, ProductDraftInput{Name: " Chemise ", Details: "Lin"})
+	result, err := s.Draft(context.Background(), ProductDraftInput{Name: " Chemise ", Details: "Lin"})
 	require.NoError(t, err)
 	require.Equal(t, "Description de la chemise", result.Text)
-	require.Equal(t, 1, calls)
+	require.Equal(t, "Bearer secret", auth)
+	require.Equal(t, "gemini-3.5-flash", got.Model)
+	require.Equal(t, 2048, got.MaxTokens)
+	require.Len(t, got.Messages, 2)
+	require.Equal(t, "system", got.Messages[0].Role)
+	system, _ := got.Messages[0].Content.(string)
+	require.Contains(t, system, "Ne fabrique aucune caractéristique")
+	require.Equal(t, "user", got.Messages[1].Role)
+	require.Equal(t, "Nom : Chemise\nDétails : Lin", got.Messages[1].Content)
 }
 
 func TestAIServiceProviderError(t *testing.T) {

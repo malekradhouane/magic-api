@@ -65,6 +65,11 @@ func (ss *SettingsService) GetByKey(ctx context.Context, key string) (*interface
 
 // Update upserts a single settings group
 func (ss *SettingsService) Update(ctx context.Context, key string, value interfaces.SettingsValue) (*interfaces.Setting, error) {
+	if key == "ai" {
+		if _, err := ParseAISettings(value); err != nil {
+			return nil, err
+		}
+	}
 	if key == "orders" {
 		if _, err := pendingExpirationDays(value); err != nil {
 			return nil, err
