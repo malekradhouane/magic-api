@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.4
 
 # STEP 1 -> Build stage.
-FROM golang:1.26-alpine AS builder
+FROM golang:1.26.11-alpine AS builder
 WORKDIR /project
 
 RUN apk add --no-cache make git
