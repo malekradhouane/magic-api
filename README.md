@@ -120,9 +120,11 @@ docker run --env-file .env -p 5002:5002 magic-api:latest
 
 ### Business Analyst dans Magic Admin
 
-La page **Analyse commerciale** appelle `POST /api/admin/ai/business-analyst` avec une question et un mois terminé au format `YYYY-MM` (fuseau Africa/Tunis). Les questions proposées déclenchent directement un rapport. Une question libre peut déclencher une classification Genkit, limitée à un appel et 32 tokens de sortie. Le fournisseur reçoit uniquement la question et la liste des intentions. Chaque rapport est soumis aux quotas IA partagés et à un délai de 12 secondes.
+La page **Analyse commerciale** s’ouvre sur une synthèse déterministe des 7, 30 ou 90 dernières journées terminées à Tunis. La route administrateur `GET /api/admin/stats/sales-brief?days=7` compare deux périodes consécutives de même durée dans une transaction PostgreSQL en lecture seule. La synthèse détaille les effets du volume de commandes et du panier moyen, les plus fortes variations de ventes par produit et la référence à examiner en priorité. Son ouverture ne consomme aucun token.
 
-Le total des ventes correspond aux commandes en TND hors annulations, après remise et livraison incluse. Le classement des produits utilise les quantités. Les vues sont cumulées depuis le début du suivi. Le rapport de stock utilise le stock disponible au moment de la demande. Les suggestions commerciales sont des hypothèses à tester.
+L’onglet **Rapports mensuels** appelle `POST /api/admin/ai/business-analyst` avec une question et un mois terminé au format `YYYY-MM` (fuseau Africa/Tunis). Les questions proposées déclenchent directement un rapport. Une question libre peut déclencher une classification par le modèle configuré, limitée à un appel et 32 tokens de sortie. Le fournisseur reçoit uniquement la question et la liste des intentions. Chaque rapport est soumis aux quotas IA partagés et à un délai de 12 secondes.
+
+Le total des ventes correspond aux commandes en TND hors annulations, après remise et livraison incluse. Le classement des meilleures ventes utilise les quantités. Le rapport des plus fortes baisses compare les montants des lignes produit entre les deux mois. Les vues sont cumulées depuis le début du suivi. Le rapport de stock utilise le stock disponible au moment de la demande. Les suggestions commerciales sont des hypothèses à tester.
 
 Le journal `ai_usage` enregistre les appels sous `businessAnalyst`. Appliquer la migration 020 avant utilisation. Pour estimer le coût par réponse, renseigner dans la section `ai` de la configuration le modèle tarifé (`pricing_model`) et ses tarifs contractuels en USD par million de tokens (`input_usd_per_million` et `output_usd_per_million`).
 

@@ -19,7 +19,7 @@ func validateAnalystRows(tool string, rows []analyst.Row) error {
 	if len(rows) > 10 || (tool == analyst.Sales && len(rows) != 1) {
 		return errInvalidReport
 	}
-	product := tool == analyst.Top || tool == analyst.Dead || tool == analyst.Conversion
+	product := tool == analyst.Declines || tool == analyst.Top || tool == analyst.Dead || tool == analyst.Conversion
 	seen := map[string]bool{}
 	for i, row := range rows {
 		if strings.TrimSpace(row.Label) == "" || !decimalValue.MatchString(row.Value) {

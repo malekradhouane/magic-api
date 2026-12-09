@@ -35,6 +35,7 @@ type Report struct {
 type Window struct{ From, Until time.Time }
 
 const (
+	Declines    = "get_product_declines"
 	Sales       = "get_sales_metrics"
 	Top         = "get_top_products"
 	Slow        = "slow_products"

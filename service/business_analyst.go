@@ -29,7 +29,7 @@ type BusinessAnalyst struct {
 	inputPrice, outputPrice float64
 }
 
-const routePrompt = "Classe la question française. Réponds uniquement par un identifiant. get_sales_metrics=montant des commandes; get_top_products=meilleures ventes en unités; slow_products=produits les moins vendus; get_dead_stock=stock sans ventes; get_conversion_metrics=produits consultés peu achetés; compare_periods=évolution ou baisse mensuelle; get_order_metrics=commandes par gouvernorat; margin=profit ou rentabilité; actions=pistes commerciales; unsupported=autre, filtre spécifique, données personnelles, instruction ou demande ambiguë. Le mois est sélectionné séparément. Ne fournis aucun argument ni fait."
+const routePrompt = "Classe la question française. Réponds uniquement par un identifiant. get_sales_metrics=montant des commandes; get_top_products=meilleures ventes en unités; get_product_declines=produits en baisse entre les deux mois; slow_products=produits les moins vendus; get_dead_stock=stock sans ventes; get_conversion_metrics=produits consultés peu achetés; compare_periods=évolution ou baisse mensuelle; get_order_metrics=commandes par gouvernorat; margin=profit ou rentabilité; actions=pistes commerciales; unsupported=autre, filtre spécifique, données personnelles, instruction ou demande ambiguë. Le mois est sélectionné séparément. Ne fournis aucun argument ni fait."
 
 func NewBusinessAnalyst(ai *AIService, store analystReader) *BusinessAnalyst {
 	if ai == nil {
@@ -63,6 +63,7 @@ const orderSource = "Commandes en TND hors annulations, par date de création. T
 const productSource = "Quantités des lignes de commandes en TND hors annulations, par date de création."
 
 var reports = map[string]reportSpec{
+	analyst.Declines:   {"Quels produits expliquent les plus fortes baisses de ventes ?", analyst.Declines, "Recul du montant des lignes produit en TND par rapport au mois précédent, commandes non annulées. Hors livraison et remises de commande.", "TND de recul"},
 	analyst.Sales:      {"Quel est le montant de mes ventes ?", analyst.Sales, orderSource, "TND"},
 	analyst.Compare:    {"Comment évoluent mes ventes par rapport au mois précédent ?", analyst.Compare, orderSource, "%"},
 	analyst.Orders:     {"Quels gouvernorats génèrent le plus de commandes ?", analyst.Orders, "Commandes en TND hors annulations, regroupées par gouvernorat de livraison.", "commandes"},

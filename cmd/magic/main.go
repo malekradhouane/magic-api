@@ -224,7 +224,9 @@ func main() {
 		BaseURL: aiCfg.BaseURL,
 	})
 	aiService.SetControl(service.NewAIControl(settingsService, postgres.NewAIUsageStore(rr.stores.postgresClient.Session().GetDB()), aiCfg.Model))
-	businessAnalyst := service.NewBusinessAnalyst(aiService, postgres.NewAnalystStore(rr.stores.postgresClient.Session().GetDB()))
+	analystStore := postgres.NewAnalystStore(rr.stores.postgresClient.Session().GetDB())
+	handler.SetupSalesBrief(api, authMiddleware.MiddlewareFunc(), analystStore)
+	businessAnalyst := service.NewBusinessAnalyst(aiService, analystStore)
 	businessAnalyst.SetPricing(aiCfg.PricingModel, aiCfg.InputUSDPerMillion, aiCfg.OutputUSDPerMillion)
 	handler.SetupBusinessAnalyst(api, authMiddleware.MiddlewareFunc(), businessAnalyst)
 	if rr.stores.r2Client != nil {

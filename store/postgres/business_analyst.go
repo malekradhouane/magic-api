@@ -24,6 +24,12 @@ func (s *AnalystStore) Read(ctx context.Context, tool string, w analyst.Window) 
 	switch tool {
 	case analyst.Sales:
 		query = "SELECT 'Total des commandes' AS label, SUM(total_price)::text AS value FROM orders WHERE " + booked + " AND created_at >= ? AND created_at < ? HAVING COUNT(*) > 0"
+	case analyst.Declines:
+		args = []any{w.From, w.From.AddDate(0, -1, 0), w.Until}
+		query = `WITH changes AS (SELECT i.product_id, SUM(CASE WHEN o.created_at < ? THEN i.line_total ELSE -i.line_total END) AS decline
+		 FROM order_items i JOIN orders o ON o.id=i.order_id WHERE o.status<>'cancelled' AND o.currency='TND' AND o.created_at>=? AND o.created_at<? GROUP BY i.product_id)
+		 SELECT p.id AS product_id,p.name AS label,decline::text AS value FROM changes JOIN products p ON p.id=product_id
+		 WHERE decline>0 AND p.deleted_at IS NULL ORDER BY decline DESC,p.id LIMIT 10`
 	case analyst.Compare:
 		args = []any{w.From, w.From.AddDate(0, -1, 0), w.Until}
 		query = `WITH periods AS (SELECT total_price, created_at < ? AS prior FROM orders WHERE ` + booked + `
