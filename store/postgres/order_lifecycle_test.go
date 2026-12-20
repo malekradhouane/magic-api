@@ -56,7 +56,8 @@ func TestPostgresOrderReservationAndConcurrentCancellation(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			order, err := svc.Create(ctx, &api.CreateOrderRequest{CheckoutKey: uuid.NewString(),
-				Items: []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}},
+				Items:        []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}},
+				ShippingInfo: interfaces.ShippingInfo{Gouvernorat: "Tunis", Address: "Rue", Phone: "+21622334455"},
 			}, "")
 			results <- outcome{order, err}
 		}()
@@ -96,7 +97,8 @@ func TestPostgresOrderReservationAndConcurrentCancellation(t *testing.T) {
 	require.NoError(t, db.Raw("SELECT stock FROM product_variants WHERE product_id = ?", pid).Scan(&stock).Error)
 	require.Equal(t, 1, stock)
 	overdue, err := svc.Create(ctx, &api.CreateOrderRequest{
-		Items: []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}},
+		Items:        []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}},
+		ShippingInfo: interfaces.ShippingInfo{Gouvernorat: "Tunis", Address: "Rue", Phone: "+21622334455"},
 	}, "")
 	require.NoError(t, err)
 	now := time.Now().UTC()

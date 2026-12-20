@@ -75,6 +75,13 @@ func (ss *SettingsService) Update(ctx context.Context, key string, value interfa
 			return nil, err
 		}
 	}
+	if key == "payments" {
+		normalized, err := NormalizePaymentSettings(value)
+		if err != nil {
+			return nil, err
+		}
+		value = normalized
+	}
 	setting, err := ss.store.Upsert(ctx, key, value)
 	if err != nil {
 		ss.logger.WithError(err).WithField("key", key).Error("Failed to update setting")

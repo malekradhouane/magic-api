@@ -26,6 +26,7 @@ type StoreSet struct {
 	Stats    types.StatsStore
 	Settings types.SettingsStore
 	Consent  types.ConsentStore
+	Boutique types.BoutiqueStore
 }
 
 // CreatePostgresStores initializes all stores backed by PostgreSQL
@@ -73,6 +74,10 @@ func CreatePostgresStores(opts *Options) error {
 			err = fmt.Errorf("CreateStores: NewConsentStore err: %w", err)
 			return
 		}
+		if stores.Boutique, err = postgres.NewBoutiqueStore(); err != nil {
+			err = fmt.Errorf("CreateStores: NewBoutiqueStore err: %w", err)
+			return
+		}
 	})
 
 	return err
@@ -104,3 +109,6 @@ func Settings() types.SettingsStore { return stores.Settings }
 
 // Consents returns the consent proof store
 func Consents() types.ConsentStore { return stores.Consent }
+
+// Boutiques returns the physical store locator store
+func Boutiques() types.BoutiqueStore { return stores.Boutique }

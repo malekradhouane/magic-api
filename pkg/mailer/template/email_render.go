@@ -42,6 +42,8 @@ type OrderConfirmationData struct {
 	HasPromo        bool
 	ShippingAddress string
 	ShippingPhone   string
+	ShippingLabel   string
+	AddressLabel    string
 }
 
 // OrderEmailItem is a line item in order emails.

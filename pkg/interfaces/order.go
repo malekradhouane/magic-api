@@ -21,10 +21,17 @@ const (
 
 // PaymentMethod enum
 const (
-	PaymentMethodCash   = "cash"
-	PaymentMethodCard   = "card"
-	PaymentMethodD17    = "d17"
-	PaymentMethodPaymee = "paymee"
+	PaymentMethodCash    = "cash"
+	PaymentMethodCard    = "card"
+	PaymentMethodD17     = "d17"
+	PaymentMethodPaymee  = "paymee"
+	PaymentMethodKonnect = "konnect"
+)
+
+// FulfillmentType enum
+const (
+	FulfillmentDelivery = "delivery"
+	FulfillmentPickup   = "pickup"
 )
 
 // PaymentStatus enum
@@ -88,6 +95,10 @@ type Order struct {
 
 	PaymentMethod string `gorm:"type:varchar(20);not null;default:'cash'" json:"payment_method"`
 	PaymentStatus string `gorm:"type:varchar(20);not null;default:'pending'" json:"payment_status"`
+
+	FulfillmentType string     `gorm:"type:varchar(20);not null;default:'delivery'" json:"fulfillment_type"`
+	StoreID         *uuid.UUID `gorm:"type:uuid" json:"store_id,omitempty"`
+	StoreSnapshot   JSONMap    `gorm:"type:jsonb" json:"store_snapshot,omitempty"`
 
 	ShippingInfo ShippingInfo `gorm:"type:jsonb;not null" json:"shipping_info"`
 

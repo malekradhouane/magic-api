@@ -608,20 +608,22 @@ func TestFormatPaymentMethod(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		method string
-		want   string
+		name  string
+		order *interfaces.Order
+		want  string
 	}{
-		{interfaces.PaymentMethodCash, "Paiement à la livraison (espèces)"},
-		{interfaces.PaymentMethodCard, "Carte bancaire"},
-		{interfaces.PaymentMethodD17, "D17"},
-		{interfaces.PaymentMethodPaymee, "Paymee"},
-		{"unknown", "unknown"},
+		{"cash", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCash}, "Paiement à la livraison (espèces)"},
+		{"pickup", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCash, FulfillmentType: interfaces.FulfillmentPickup}, "Paiement en boutique"},
+		{"card", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCard}, "Carte bancaire"},
+		{"d17", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodD17}, "D17"},
+		{"paymee", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodPaymee}, "Paymee"},
+		{"unknown", &interfaces.Order{PaymentMethod: "unknown"}, "unknown"},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.method, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, formatPaymentMethod(tc.method))
+			assert.Equal(t, tc.want, formatPaymentMethod(tc.order))
 		})
 	}
 }

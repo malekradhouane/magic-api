@@ -170,6 +170,7 @@ func main() {
 	)
 
 	orderService.SetTrackingKey(authMiddleware.Key)
+	orderService.SetBoutiqueStore(store.Boutiques())
 
 	// Real-time admin notifications (SSE). The hub fans out events to every
 	// connected admin; the order service pushes a "new_order" event on create.
@@ -211,6 +212,10 @@ func main() {
 
 	promoHandler := handler.NewPromoHandler(promoService, authMiddleware.MiddlewareFunc(), middleware.OptionalJWTMiddleware(authMiddleware), promoValidateLimiter.Middleware())
 	promoHandler.SetupRoutes(api)
+
+	boutiqueService := service.NewBoutiqueService(store.Boutiques(), rr.logger)
+	boutiqueHandler := handler.NewBoutiqueHandler(boutiqueService, authMiddleware.MiddlewareFunc())
+	boutiqueHandler.SetupRoutes(api)
 
 	// Dashboard statistics (admin only)
 	statsService := service.NewStatsService(store.Stats(), settingsService, rr.logger)

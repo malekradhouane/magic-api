@@ -40,6 +40,7 @@ type OrderNotifier interface {
 type OrderService struct {
 	orderStore      types.OrderStore
 	productStore    types.ProductStore
+	boutiqueStore   types.BoutiqueStore
 	promoService    *PromoService
 	userStore       types.UserStore
 	addressService  *AddressService
@@ -57,6 +58,11 @@ type OrderService struct {
 // to avoid breaking existing call sites).
 func (os *OrderService) SetNotifier(n OrderNotifier) {
 	os.notifier = n
+}
+
+// SetBoutiqueStore wires physical-store lookup for pickup reservations.
+func (os *OrderService) SetBoutiqueStore(s types.BoutiqueStore) {
+	os.boutiqueStore = s
 }
 
 // NewOrderService constructs an OrderService
@@ -151,14 +157,42 @@ func (os *OrderService) createOrder(ctx context.Context, req *api.CreateOrderReq
 	if err != nil {
 		return nil, err
 	}
+	fulfillment, store, err := os.resolveFulfillment(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.validatePaymentMethod(ctx, req.PaymentMethod, fulfillment); err != nil {
+		return nil, err
+	}
 	shippingFee := os.computeShippingFee(ctx, subtotal)
+	if fulfillment == interfaces.FulfillmentPickup {
+		shippingFee = 0
+	}
 	discount, promo, code, err := os.applyPromoCode(ctx, req.PromoCode, subtotal, userID)
 	if err != nil {
 		return nil, err
 	}
 	shipping := req.ShippingInfo
 	os.enrichShippingEmail(ctx, &shipping, userID)
+	if fulfillment == interfaces.FulfillmentPickup && store != nil {
+		shipping.Gouvernorat = store.Gouvernorat
+		shipping.Address = strings.TrimSpace(store.Address + ", " + store.City)
+	} else if strings.TrimSpace(shipping.Gouvernorat) == "" || strings.TrimSpace(shipping.Address) == "" {
+		return nil, fmt.Errorf("adresse de livraison obligatoire")
+	}
 	order := buildOrder(req, items, subtotal, shippingFee, discount, code, shipping, userID)
+	order.FulfillmentType = fulfillment
+	if store != nil {
+		id := store.ID
+		order.StoreID = &id
+		snap := interfaces.SnapshotFromBoutique(store)
+		order.StoreSnapshot = interfaces.JSONMap{
+			"id": snap.ID, "code": snap.Code, "name": snap.Name, "city": snap.City,
+			"area": snap.Area, "address": snap.Address, "gouvernorat": snap.Gouvernorat,
+			"phone": snap.Phone, "email": snap.Email, "hours": snap.Hours,
+			"latitude": snap.Latitude, "longitude": snap.Longitude,
+		}
+	}
 	if req.ExpectedTotal != nil && math.Round(*req.ExpectedTotal*100) != math.Round(order.TotalPrice*100) {
 		return nil, &OrderPriceChanged{Subtotal: order.Subtotal, ShippingFee: order.ShippingFee, Discount: order.DiscountAmount, Total: order.TotalPrice}
 	}
@@ -414,20 +448,25 @@ func buildOrder(
 	if paymentMethod == "" {
 		paymentMethod = interfaces.PaymentMethodCash
 	}
+	fulfillment := strings.TrimSpace(req.FulfillmentType)
+	if fulfillment == "" {
+		fulfillment = interfaces.FulfillmentDelivery
+	}
 
 	order := &interfaces.Order{
-		OrderNumber:    generateOrderNumber(),
-		Status:         interfaces.OrderStatusPending,
-		Subtotal:       subtotal,
-		ShippingFee:    shippingFee,
-		DiscountAmount: discount,
-		TotalPrice:     totalPrice,
-		Currency:       "TND",
-		PromoCode:      promoCodeStr,
-		PaymentMethod:  paymentMethod,
-		PaymentStatus:  interfaces.PaymentStatusPending,
-		ShippingInfo:   shippingInfo,
-		CustomerNotes:  req.CustomerNotes,
+		OrderNumber:     generateOrderNumber(),
+		Status:          interfaces.OrderStatusPending,
+		Subtotal:        subtotal,
+		ShippingFee:     shippingFee,
+		DiscountAmount:  discount,
+		TotalPrice:      totalPrice,
+		Currency:        "TND",
+		PromoCode:       promoCodeStr,
+		PaymentMethod:   paymentMethod,
+		PaymentStatus:   interfaces.PaymentStatusPending,
+		FulfillmentType: fulfillment,
+		ShippingInfo:    shippingInfo,
+		CustomerNotes:   req.CustomerNotes,
 	}
 	if userID != "" {
 		if uid, err := uuid.Parse(userID); err == nil {
@@ -457,7 +496,7 @@ func (os *OrderService) afterOrderCreated(
 		"items":        len(items),
 	}).Info("Order created")
 
-	if userID != "" && os.addressService != nil {
+	if userID != "" && os.addressService != nil && created.FulfillmentType != interfaces.FulfillmentPickup {
 		if err := os.addressService.SaveFromShipping(ctx, userID, shippingInfo); err != nil {
 			os.logger.WithError(err).Warn("Failed to save shipping address to user profile")
 		}
@@ -605,6 +644,10 @@ func (os *OrderService) updateLockedOrder(ctx context.Context, id string, previo
 			fields["status"] = *req.Status
 		default:
 			return nil, false, fmt.Errorf("invalid status: %s", *req.Status)
+		}
+
+		if *req.Status == interfaces.OrderStatusShipped && previous.FulfillmentType == interfaces.FulfillmentPickup {
+			return nil, false, fmt.Errorf("une réservation en boutique ne peut pas être expédiée")
 		}
 
 		if *req.Status == interfaces.OrderStatusShipped && previous.Status != interfaces.OrderStatusShipped {
@@ -775,4 +818,83 @@ func generateOrderNumber() string {
 	suffix := binary.BigEndian.Uint64(buf[:]) % maxSuffix
 	return strings.ToUpper(fmt.Sprintf("%s-%s-%06d",
 		OrderNumberPrefix, now.Format("20060102"), suffix))
+}
+
+func (os *OrderService) resolveFulfillment(ctx context.Context, req *api.CreateOrderRequest) (string, *interfaces.Boutique, error) {
+	fulfillment := strings.TrimSpace(req.FulfillmentType)
+	if fulfillment == "" {
+		fulfillment = interfaces.FulfillmentDelivery
+	}
+	switch fulfillment {
+	case interfaces.FulfillmentDelivery:
+		return fulfillment, nil, nil
+	case interfaces.FulfillmentPickup:
+		if os.boutiqueStore == nil {
+			return "", nil, fmt.Errorf("réservation en boutique indisponible")
+		}
+		storeID := strings.TrimSpace(req.StoreID)
+		if storeID == "" {
+			return "", nil, fmt.Errorf("boutique obligatoire pour une réservation")
+		}
+		if _, err := uuid.Parse(storeID); err != nil {
+			return "", nil, fmt.Errorf("boutique invalide")
+		}
+		store, err := os.boutiqueStore.GetByID(ctx, storeID)
+		if err != nil {
+			return "", nil, fmt.Errorf("boutique introuvable")
+		}
+		if !store.IsActive {
+			return "", nil, fmt.Errorf("cette boutique n'accepte pas les réservations")
+		}
+		return fulfillment, store, nil
+	default:
+		return "", nil, fmt.Errorf("mode de retrait invalide")
+	}
+}
+
+func (os *OrderService) paymentSettings(ctx context.Context) PaymentSettings {
+	cfg := defaultPaymentSettings()
+	if os.settingsService == nil {
+		return cfg
+	}
+	s, err := os.settingsService.GetByKey(ctx, "payments")
+	if err != nil || s == nil {
+		return cfg
+	}
+	parsed, err := parsePaymentSettings(s.Value)
+	if err != nil {
+		return cfg
+	}
+	return parsed
+}
+
+func (os *OrderService) validatePaymentMethod(ctx context.Context, method, fulfillment string) error {
+	if method == "" {
+		method = interfaces.PaymentMethodCash
+	}
+	cfg := os.paymentSettings(ctx)
+	if method == interfaces.PaymentMethodCash {
+		if fulfillment == interfaces.FulfillmentPickup {
+			if !cfg.PayInStoreEnabled {
+				return fmt.Errorf("le paiement en boutique est désactivé")
+			}
+			return nil
+		}
+		if !cfg.CashOnDeliveryEnabled {
+			return fmt.Errorf("le paiement à la livraison est désactivé")
+		}
+		return nil
+	}
+	if isOnlinePaymentMethod(method) {
+		if !cfg.OnlineEnabled {
+			return fmt.Errorf("le paiement en ligne est désactivé")
+		}
+		if !GatewayReady(cfg.OnlineProvider) {
+			return fmt.Errorf("le paiement en ligne n'est pas encore configuré")
+		}
+		// Gateway credentials may exist, but the live charge flow is prepared
+		// separately. Refuse to create a paid-looking order without a confirmed charge.
+		return fmt.Errorf("le paiement en ligne n'est pas encore disponible")
+	}
+	return fmt.Errorf("mode de paiement invalide")
 }

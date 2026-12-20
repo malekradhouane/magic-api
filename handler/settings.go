@@ -33,6 +33,7 @@ func NewSettingsHandler(s *service.SettingsService, auth gin.HandlerFunc) *Setti
 //	PUT /admin/settings/:key     — update one settings group
 func (h *SettingsHandler) SetupRoutes(g *gin.RouterGroup) {
 	g.GET("/shipping", h.PublicShipping)
+	g.GET("/payments", h.PublicPayments)
 	admin := g.Group("/admin/settings")
 	admin.Use(h.auth)
 	admin.Use(middleware.RequireAdmin())
@@ -57,6 +58,20 @@ func (h *SettingsHandler) PublicShipping(c *gin.Context) {
 		"default_shipping_cost":   cost,
 		"free_shipping_threshold": threshold,
 	})
+}
+
+// PublicPayments returns the checkout payment options the storefront may offer.
+func (h *SettingsHandler) PublicPayments(c *gin.Context) {
+	var value interfaces.SettingsValue
+	setting, err := h.service.GetByKey(c.Request.Context(), "payments")
+	if err != nil && !errors.Is(err, errs.ErrNoSuchEntity) {
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "payment settings unavailable")
+		return
+	}
+	if setting != nil {
+		value = setting.Value
+	}
+	httpresp.NewResult(c, http.StatusOK, service.PaymentOptionsFrom(value))
 }
 
 // GetAll returns every settings group.

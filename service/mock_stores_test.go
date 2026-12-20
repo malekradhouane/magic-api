@@ -324,6 +324,45 @@ func (m *MockPromoStore) Delete(ctx context.Context, id string) error {
 }
 
 // ---------------------------------------------------------------------------
+// MockBoutiqueStore
+// ---------------------------------------------------------------------------
+
+type MockBoutiqueStore struct{ mock.Mock }
+
+func (m *MockBoutiqueStore) Create(ctx context.Context, store *interfaces.Boutique) (*interfaces.Boutique, error) {
+	args := m.Called(ctx, store)
+	if v := args.Get(0); v != nil {
+		return v.(*interfaces.Boutique), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+func (m *MockBoutiqueStore) GetByID(ctx context.Context, id string) (*interfaces.Boutique, error) {
+	args := m.Called(ctx, id)
+	if v := args.Get(0); v != nil {
+		return v.(*interfaces.Boutique), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+func (m *MockBoutiqueStore) List(ctx context.Context, activeOnly bool) ([]*interfaces.Boutique, error) {
+	args := m.Called(ctx, activeOnly)
+	if v := args.Get(0); v != nil {
+		return v.([]*interfaces.Boutique), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+func (m *MockBoutiqueStore) Update(ctx context.Context, id string, fields map[string]interface{}) (*interfaces.Boutique, error) {
+	args := m.Called(ctx, id, fields)
+	if v := args.Get(0); v != nil {
+		return v.(*interfaces.Boutique), args.Error(1)
+	}
+	return nil, args.Error(1)
+}
+func (m *MockBoutiqueStore) Delete(ctx context.Context, id string) error {
+	args := m.Called(ctx, id)
+	return args.Error(0)
+}
+
+// ---------------------------------------------------------------------------
 // MockStatsStore
 // ---------------------------------------------------------------------------
 

@@ -203,6 +203,9 @@ func (os *OrderStore) List(ctx context.Context, filters *api.ListOrdersFilters) 
 	if filters.PaymentMethod != "" {
 		db = db.Where("payment_method = ?", filters.PaymentMethod)
 	}
+	if filters.FulfillmentType != "" {
+		db = db.Where("fulfillment_type = ?", filters.FulfillmentType)
+	}
 	if filters.UserID != "" {
 		db = db.Where("user_id = ?", filters.UserID)
 	}

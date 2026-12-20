@@ -104,3 +104,12 @@ type ConsentStore interface {
 	Create(ctx context.Context, consent *interfaces.Consent) (*interfaces.Consent, error)
 	List(ctx context.Context, consentType string, limit, offset int) ([]*interfaces.Consent, int64, error)
 }
+
+// BoutiqueStore manages physical MAGIC stores.
+type BoutiqueStore interface {
+	Create(ctx context.Context, store *interfaces.Boutique) (*interfaces.Boutique, error)
+	GetByID(ctx context.Context, id string) (*interfaces.Boutique, error)
+	List(ctx context.Context, activeOnly bool) ([]*interfaces.Boutique, error)
+	Update(ctx context.Context, id string, fields map[string]interface{}) (*interfaces.Boutique, error)
+	Delete(ctx context.Context, id string) error
+}

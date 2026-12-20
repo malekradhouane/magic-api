@@ -75,7 +75,7 @@ func TestPriceChangeDoesNotReserveStock(t *testing.T) {
 		ID: pid, IsActive: true, Price: 50, Variants: []interfaces.ProductVariant{{Size: "M", Color: "Noir", Stock: 4}},
 	}, nil)
 	expected := 50.0
-	_, err := svc.Create(context.Background(), &api.CreateOrderRequest{ExpectedTotal: &expected, Items: []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}}}, "")
+	_, err := svc.Create(context.Background(), &api.CreateOrderRequest{ExpectedTotal: &expected, Items: []api.CreateOrderItemRequest{{ProductID: pid.String(), Size: "M", Color: "Noir", Quantity: 1}}, ShippingInfo: interfaces.ShippingInfo{Gouvernorat: "Tunis", Address: "Rue"}}, "")
 	var changed *OrderPriceChanged
 	require.True(t, errors.As(err, &changed))
 	require.Equal(t, 58.0, changed.Total)
