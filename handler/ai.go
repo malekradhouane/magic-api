@@ -24,7 +24,7 @@ type aiDraftService interface {
 
 type photoDraftService interface {
 	PhotoEnabled() bool
-	SuggestProduct(context.Context, service.ProductPhotoInput, []byte, string) (service.ProductSuggestions, error)
+	SuggestProductFromImage(context.Context, service.ProductPhotoInput, service.ProductImageLoader) (service.ProductSuggestions, error)
 }
 
 type productImageReader interface {
@@ -38,6 +38,8 @@ func aiRequestContext(c *gin.Context) context.Context {
 
 func aiControlError(c *gin.Context, err error) bool {
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		httpresp.NewErrorMessage(c, http.StatusGatewayTimeout, "AI workflow timed out")
 	case errors.Is(err, service.ErrAIQuota):
 		httpresp.NewErrorMessage(c, http.StatusTooManyRequests, "AI quota exceeded")
 	case errors.Is(err, service.ErrAIDisabled), errors.Is(err, service.ErrAIControl):
@@ -70,6 +72,9 @@ func SetupAIRoutes(g *gin.RouterGroup, auth gin.HandlerFunc, s aiDraftService, i
 		photo, ok := s.(photoDraftService)
 		photoReady := ok && photo.PhotoEnabled() && len(images) > 0 && images[0] != nil
 		enabled := s.Enabled()
+		if _, requiresControl := s.(interface{ Control() *service.AIControl }); requiresControl && control == nil {
+			enabled = false
+		}
 		if control != nil {
 			config, err := control.Config(c.Request.Context())
 			enabled = enabled && err == nil && config.Enabled
@@ -98,13 +103,11 @@ func SetupAIRoutes(g *gin.RouterGroup, auth gin.HandlerFunc, s aiDraftService, i
 		}
 		ctx, cancel := context.WithTimeout(aiRequestContext(c), 25*time.Second)
 		defer cancel()
-		data, mime, err := images[0].ReadProductImage(ctx, input.ImageKey)
-		if err != nil {
-			logrus.WithError(err).WithField("image_key", input.ImageKey).Error("product image read failed")
+		result, err := photo.SuggestProductFromImage(ctx, input, images[0].ReadProductImage)
+		if errors.Is(err, service.ErrProductImageUnavailable) || errors.Is(err, service.ErrInvalidProductPhoto) {
 			httpresp.NewErrorMessage(c, http.StatusUnprocessableEntity, "product image unavailable or unsupported")
 			return
 		}
-		result, err := photo.SuggestProduct(ctx, input, data, mime)
 		if aiControlError(c, err) {
 			return
 		}

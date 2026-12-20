@@ -152,3 +152,15 @@ func TestAIControlCapturesProviderUsage(t *testing.T) {
 	require.Error(t, err)
 	require.Len(t, store.rows, 1)
 }
+
+func testWorkflowControl() *AIControl {
+	return NewAIControl(testAISettings{}, &testAIUsage{rows: map[string]interfaces.AIUsage{}}, "test")
+}
+func controlledTestContext(s *AIService) context.Context {
+	s.SetControl(testWorkflowControl())
+	return WithAIActor(context.Background(), "admin")
+}
+
+func (s *testAIUsage) ByFlow(context.Context, time.Time) ([]interfaces.AIFlowUsage, error) {
+	return []interfaces.AIFlowUsage{}, nil
+}

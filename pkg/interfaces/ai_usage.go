@@ -27,3 +27,8 @@ type AIUsageSummary struct {
 	OutputTokens   int64 `json:"output_tokens"`
 	ThoughtsTokens int64 `json:"thoughts_tokens"`
 }
+
+type AIFlowUsage struct {
+	Flow string `json:"flow"`
+	AIUsageSummary
+}

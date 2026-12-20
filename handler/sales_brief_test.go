@@ -42,6 +42,34 @@ func TestSalesBriefAccessAndRange(t *testing.T) {
 		}
 	}
 }
+func TestSalesBriefCustomRange(t *testing.T) {
+	store := &captureBrief{}
+	r := gin.New()
+	SetupSalesBrief(r.Group("/api"), func(c *gin.Context) {
+		c.Set("JWT_PAYLOAD", jwt.MapClaims{"role": "admin"})
+	}, store)
+
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/admin/stats/sales-brief?from=2024-03-01&to=2024-03-07", nil))
+	require.Equal(t, 200, w.Code)
+	require.Equal(t, "2024-03-01", store.start.Format(time.DateOnly))
+	require.Equal(t, "2024-03-08", store.end.Format(time.DateOnly))
+	require.Equal(t, "2024-02-23", store.prior.Format(time.DateOnly))
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("GET", "/api/admin/stats/sales-brief?from=2099-01-01&to=2099-01-02", nil))
+	require.Equal(t, 400, w.Code)
+}
+
+type captureBrief struct {
+	prior, start, end time.Time
+}
+
+func (s *captureBrief) SalesBrief(_ context.Context, prior, start, end time.Time) (analyst.SalesBrief, error) {
+	s.prior, s.start, s.end = prior, start, end
+	return analyst.SalesBrief{}, nil
+}
+
 func TestSalesBriefDatesAtTunisMidnight(t *testing.T) {
 	now := time.Date(2026, 1, 1, 23, 1, 0, 0, time.UTC)
 	prior, start, end := briefDates(now, 7)

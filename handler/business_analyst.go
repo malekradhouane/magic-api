@@ -35,8 +35,6 @@ func SetupBusinessAnalyst(g *gin.RouterGroup, auth gin.HandlerFunc, analystServi
 			return
 		case errors.Is(err, service.ErrAnalystInput):
 			httpresp.NewErrorMessage(c, 400, "Question ou mois invalide")
-		case errors.Is(err, context.DeadlineExceeded):
-			httpresp.NewErrorMessage(c, 504, "Délai d’analyse dépassé")
 		case err != nil:
 			httpresp.NewErrorMessage(c, 502, "Rapport indisponible")
 		default:

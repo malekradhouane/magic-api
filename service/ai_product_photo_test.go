@@ -26,7 +26,7 @@ func TestProductPhotoFlow(t *testing.T) {
 	})
 	s := NewAIService(ProviderConfig{APIKey: "secret", Model: "other-model", BaseURL: "https://provider.test"})
 	s.client.http.Transport = provider
-	result, err := s.SuggestProduct(context.Background(), ProductPhotoInput{ImageKey: "products/shirt.png", Existing: ProductSuggestions{Name: "Nom humain", Tags: []string{}}, Categories: []ProductPhotoCategory{{ID: "shirts", Name: "Chemises"}}}, []byte("photo"), "image/png")
+	result, err := s.SuggestProduct(controlledTestContext(s), ProductPhotoInput{ImageKey: "products/shirt.png", Existing: ProductSuggestions{Name: "Nom humain", Tags: []string{}}, Categories: []ProductPhotoCategory{{ID: "shirts", Name: "Chemises"}}}, []byte("photo"), "image/png")
 	require.NoError(t, err)
 	require.Empty(t, result.Name)
 	require.Equal(t, "Motif rayé", result.Description)
@@ -110,11 +110,11 @@ func TestProductPhotoInputValidation(t *testing.T) {
 		return ProductSuggestions{}, nil
 	}}
 	for _, key := range []string{"", "categories/photo.png", "products/photo.gif"} {
-		_, err := s.SuggestProduct(context.Background(), ProductPhotoInput{ImageKey: key}, []byte("image"), "image/png")
+		_, err := s.SuggestProduct(controlledTestContext(s), ProductPhotoInput{ImageKey: key}, []byte("image"), "image/png")
 		require.ErrorIs(t, err, ErrInvalidProductPhoto)
 	}
-	_, err := s.SuggestProduct(context.Background(), ProductPhotoInput{ImageKey: "products/photo.png"}, nil, "image/png")
+	_, err := s.SuggestProduct(controlledTestContext(s), ProductPhotoInput{ImageKey: "products/photo.png"}, nil, "image/png")
 	require.ErrorIs(t, err, ErrInvalidProductPhoto)
-	_, err = s.SuggestProduct(context.Background(), ProductPhotoInput{ImageKey: "products/photo.png"}, []byte("image"), "text/plain")
+	_, err = s.SuggestProduct(controlledTestContext(s), ProductPhotoInput{ImageKey: "products/photo.png"}, []byte("image"), "text/plain")
 	require.ErrorIs(t, err, ErrInvalidProductPhoto)
 }

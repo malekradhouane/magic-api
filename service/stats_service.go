@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/sirupsen/logrus"
@@ -55,22 +56,20 @@ func (s *StatsService) getLowStockThreshold(ctx context.Context) int {
 	return LowStockThreshold
 }
 
-// Overview assembles the full dashboard payload for the last `days` days.
-func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOverview, error) {
-	if days <= 0 {
-		days = 30
+// Overview assembles the dashboard for the half-open window [start, until).
+// The comparison window is the immediately preceding interval of the same length.
+func (s *StatsService) Overview(ctx context.Context, start, until time.Time) (*api.StatsOverview, error) {
+	if !until.After(start) {
+		return nil, fmt.Errorf("invalid stats window")
 	}
-	if days > 365 {
-		days = 365
-	}
-
-	now := time.Now()
-	since := now.AddDate(0, 0, -days)
-	prevSince := since.AddDate(0, 0, -days)
+	days := int(until.Sub(start) / (24 * time.Hour))
+	prevSince := start.AddDate(0, 0, -days)
 
 	out := &api.StatsOverview{
 		Days:        days,
-		GeneratedAt: now,
+		From:        start.Format(time.DateOnly),
+		To:          until.AddDate(0, 0, -1).Format(time.DateOnly),
+		GeneratedAt: time.Now(),
 	}
 
 	// All sections are independent reads → fetch them concurrently.
@@ -79,7 +78,7 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 	lowStock := s.getLowStockThreshold(ctx)
 
 	g.Go(func() error {
-		k, err := s.store.Kpis(gctx, since, prevSince, since, lowStock)
+		k, err := s.store.Kpis(gctx, start, until, prevSince, start, lowStock)
 		if err != nil {
 			return err
 		}
@@ -88,7 +87,7 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 	})
 	g.Go(func() error {
 		// 7 points (today + 6 previous days) for the KPI sparklines.
-		sp, err := s.store.Sparklines(gctx, now.AddDate(0, 0, -6))
+		sp, err := s.store.Sparklines(gctx, time.Now().AddDate(0, 0, -6))
 		if err != nil {
 			return err
 		}
@@ -96,7 +95,7 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 		return nil
 	})
 	g.Go(func() error {
-		rows, err := s.store.OrdersByStatus(gctx, since)
+		rows, err := s.store.OrdersByStatus(gctx, start, until)
 		if err != nil {
 			return err
 		}
@@ -104,15 +103,15 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 		return nil
 	})
 	g.Go(func() error {
-		rows, err := s.store.RevenueByDay(gctx, since)
+		rows, err := s.store.RevenueByDay(gctx, start, until)
 		if err != nil {
 			return err
 		}
-		out.RevenueByDay = fillDayGaps(rows, since, now)
+		out.RevenueByDay = fillDayGaps(rows, start, until.AddDate(0, 0, -1))
 		return nil
 	})
 	g.Go(func() error {
-		rows, err := s.store.TopGouvernorats(gctx, since, 10)
+		rows, err := s.store.TopGouvernorats(gctx, start, until, 10)
 		if err != nil {
 			return err
 		}
@@ -128,7 +127,7 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 		return nil
 	})
 	g.Go(func() error {
-		rows, err := s.store.TopProducts(gctx, since, 10)
+		rows, err := s.store.TopProducts(gctx, start, until, 10)
 		if err != nil {
 			return err
 		}
@@ -152,7 +151,7 @@ func (s *StatsService) Overview(ctx context.Context, days int) (*api.StatsOvervi
 		return nil
 	})
 	g.Go(func() error {
-		rows, err := s.store.PaymentMethods(gctx, since)
+		rows, err := s.store.PaymentMethods(gctx, start, until)
 		if err != nil {
 			return err
 		}

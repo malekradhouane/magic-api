@@ -16,7 +16,7 @@ func TestAIServiceDisabled(t *testing.T) {
 	s := NewAIService(ProviderConfig{})
 	require.False(t, s.Enabled())
 	require.False(t, s.PhotoEnabled())
-	if _, err := s.Draft(context.Background(), ProductDraftInput{Name: "Chemise"}); err == nil {
+	if _, err := s.Draft(controlledTestContext(s), ProductDraftInput{Name: "Chemise"}); err == nil {
 		t.Fatal("expected unavailable error")
 	}
 }
@@ -44,7 +44,7 @@ func TestAIServiceChatCompletion(t *testing.T) {
 	s := NewAIService(ProviderConfig{APIKey: "secret", Model: "gemini-3.5-flash", BaseURL: "https://provider.test/v1"})
 	s.client.http.Transport = provider
 	require.True(t, s.Enabled())
-	result, err := s.Draft(context.Background(), ProductDraftInput{Name: " Chemise ", Details: "Lin"})
+	result, err := s.Draft(controlledTestContext(s), ProductDraftInput{Name: " Chemise ", Details: "Lin"})
 	require.NoError(t, err)
 	require.Equal(t, "Description de la chemise", result.Text)
 	require.Equal(t, "Bearer secret", auth)
@@ -63,7 +63,7 @@ func TestAIServiceProviderError(t *testing.T) {
 	s := &AIService{run: func(context.Context, ProductDraftInput) (ProductDraft, error) {
 		return ProductDraft{}, providerErr
 	}}
-	_, err := s.Draft(context.Background(), ProductDraftInput{Name: "Chemise"})
+	_, err := s.Draft(controlledTestContext(s), ProductDraftInput{Name: "Chemise"})
 	require.ErrorIs(t, err, providerErr)
 }
 
@@ -84,10 +84,10 @@ func TestAIServiceDraft(t *testing.T) {
 		}
 		return ProductDraft{Text: "Brouillon"}, nil
 	}}
-	if _, err := s.Draft(context.Background(), ProductDraftInput{Name: " "}); err == nil {
+	if _, err := s.Draft(controlledTestContext(s), ProductDraftInput{Name: " "}); err == nil {
 		t.Fatal("expected validation error")
 	}
-	result, err := s.Draft(context.Background(), ProductDraftInput{Name: " Chemise "})
+	result, err := s.Draft(controlledTestContext(s), ProductDraftInput{Name: " Chemise "})
 	if err != nil || result.Text != "Brouillon" {
 		t.Fatalf("unexpected result: %v, %v", result, err)
 	}

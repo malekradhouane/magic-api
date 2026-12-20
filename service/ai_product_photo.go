@@ -81,33 +81,38 @@ func (p ProductSuggestions) validLengths() bool {
 
 func (s *AIService) PhotoEnabled() bool { return s != nil && s.analyze != nil }
 
+type ProductImageLoader func(context.Context, string) ([]byte, string, error)
+
+var ErrProductImageUnavailable = errors.New("product image unavailable")
+
 func (s *AIService) SuggestProduct(ctx context.Context, input ProductPhotoInput, data []byte, mime string) (ProductSuggestions, error) {
+	return s.SuggestProductFromImage(ctx, input, func(context.Context, string) ([]byte, string, error) { return data, mime, nil })
+}
+
+func (s *AIService) SuggestProductFromImage(ctx context.Context, input ProductPhotoInput, load ProductImageLoader) (ProductSuggestions, error) {
 	if !s.PhotoEnabled() {
 		return ProductSuggestions{}, errors.New("AI unavailable")
 	}
-	if input.Validate() != nil || len(data) == 0 || len(data) > r2.MaxProductImageBytes || (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") {
+	if input.Validate() != nil || load == nil {
 		return ProductSuggestions{}, ErrInvalidProductPhoto
 	}
-	var finish func(error)
-	if s.control != nil {
-		var err error
-		ctx, finish, err = s.control.begin(ctx, "productPhoto")
+	return runAIWorkflow(ctx, s.control, photoWorkflow, func(ctx context.Context) (ProductSuggestions, error) {
+		data, mime, err := load(ctx, input.ImageKey)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ProductSuggestions{}, ctx.Err()
+			}
+			return ProductSuggestions{}, ErrProductImageUnavailable
+		}
+		if len(data) == 0 || len(data) > r2.MaxProductImageBytes || (mime != "image/jpeg" && mime != "image/png" && mime != "image/webp") {
+			return ProductSuggestions{}, ErrInvalidProductPhoto
+		}
+		result, err := s.analyze(ctx, photoFlowInput{Product: input, Mime: mime, Image: base64.StdEncoding.EncodeToString(data)})
 		if err != nil {
 			return ProductSuggestions{}, err
 		}
-	}
-	result, err := s.analyze(ctx, photoFlowInput{Product: input, Mime: mime, Image: base64.StdEncoding.EncodeToString(data)})
-	if err != nil {
-		if finish != nil {
-			finish(err)
-		}
-		return ProductSuggestions{}, err
-	}
-	result, err = filterProductSuggestions(input, result)
-	if finish != nil {
-		finish(err)
-	}
-	return result, err
+		return filterProductSuggestions(input, result)
+	})
 }
 
 func filterProductSuggestions(input ProductPhotoInput, result ProductSuggestions) (ProductSuggestions, error) {
@@ -247,7 +252,7 @@ func photoWith(client *chatClient) func(context.Context, photoFlowInput) (Produc
 		if err != nil {
 			return ProductSuggestions{}, err
 		}
-		result, err := client.complete(ctx, photoSystemPrompt, string(metadata), &imagePart{MIME: input.Mime, Base64: input.Image}, 4096)
+		result, err := client.complete(ctx, photoWorkflow, photoSystemPrompt, string(metadata), &imagePart{MIME: input.Mime, Base64: input.Image})
 		captureAIUsage(ctx, result.Usage)
 		if err != nil {
 			return ProductSuggestions{}, err

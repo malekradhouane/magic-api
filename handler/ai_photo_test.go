@@ -21,7 +21,11 @@ type fakePhotoService struct {
 }
 
 func (s *fakePhotoService) PhotoEnabled() bool { return s.enabled }
-func (s *fakePhotoService) SuggestProduct(_ context.Context, input service.ProductPhotoInput, data []byte, mime string) (service.ProductSuggestions, error) {
+func (s *fakePhotoService) SuggestProductFromImage(ctx context.Context, input service.ProductPhotoInput, load service.ProductImageLoader) (service.ProductSuggestions, error) {
+	data, mime, err := load(ctx, input.ImageKey)
+	if err != nil {
+		return service.ProductSuggestions{}, service.ErrProductImageUnavailable
+	}
 	s.callsPhoto++
 	if input.ImageKey != "products/shirt.png" || string(data) != "fake-image" || mime != "image/png" {
 		return service.ProductSuggestions{}, errors.New("test input mismatch")

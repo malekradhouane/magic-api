@@ -46,7 +46,7 @@ func NewAIService(cfg ProviderConfig) *AIService {
 
 func draftWith(client *chatClient) func(context.Context, ProductDraftInput) (ProductDraft, error) {
 	return func(ctx context.Context, input ProductDraftInput) (ProductDraft, error) {
-		result, err := client.complete(ctx, draftSystemPrompt, fmt.Sprintf("Nom : %s\nDétails : %s", input.Name, input.Details), nil, 2048)
+		result, err := client.complete(ctx, draftWorkflow, draftSystemPrompt, fmt.Sprintf("Nom : %s\nDétails : %s", input.Name, input.Details), nil)
 		captureAIUsage(ctx, result.Usage)
 		if err != nil {
 			return ProductDraft{}, err
@@ -68,14 +68,5 @@ func (s *AIService) Draft(ctx context.Context, input ProductDraftInput) (Product
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 200 || utf8.RuneCountInString(input.Details) > 2000 {
 		return ProductDraft{}, errors.New("invalid product details")
 	}
-	if s.control == nil {
-		return s.run(ctx, input)
-	}
-	ctx, finish, err := s.control.begin(ctx, "productDraft")
-	if err != nil {
-		return ProductDraft{}, err
-	}
-	result, err := s.run(ctx, input)
-	finish(err)
-	return result, err
+	return runAIWorkflow(ctx, s.control, draftWorkflow, func(ctx context.Context) (ProductDraft, error) { return s.run(ctx, input) })
 }

@@ -329,8 +329,8 @@ func (m *MockPromoStore) Delete(ctx context.Context, id string) error {
 
 type MockStatsStore struct{ mock.Mock }
 
-func (m *MockStatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time.Time, lowStockThreshold int) (*api.StatsKpis, error) {
-	args := m.Called(ctx, since, prevSince, prevUntil, lowStockThreshold)
+func (m *MockStatsStore) Kpis(ctx context.Context, since, until, prevSince, prevUntil time.Time, lowStockThreshold int) (*api.StatsKpis, error) {
+	args := m.Called(ctx, since, until, prevSince, prevUntil, lowStockThreshold)
 	if v := args.Get(0); v != nil {
 		return v.(*api.StatsKpis), args.Error(1)
 	}
@@ -343,22 +343,22 @@ func (m *MockStatsStore) Sparklines(ctx context.Context, since time.Time) (*api.
 	}
 	return nil, args.Error(1)
 }
-func (m *MockStatsStore) OrdersByStatus(ctx context.Context, since time.Time) ([]api.StatusCount, error) {
-	args := m.Called(ctx, since)
+func (m *MockStatsStore) OrdersByStatus(ctx context.Context, since, until time.Time) ([]api.StatusCount, error) {
+	args := m.Called(ctx, since, until)
 	if v := args.Get(0); v != nil {
 		return v.([]api.StatusCount), args.Error(1)
 	}
 	return nil, args.Error(1)
 }
-func (m *MockStatsStore) RevenueByDay(ctx context.Context, since time.Time) ([]api.DayPoint, error) {
-	args := m.Called(ctx, since)
+func (m *MockStatsStore) RevenueByDay(ctx context.Context, since, until time.Time) ([]api.DayPoint, error) {
+	args := m.Called(ctx, since, until)
 	if v := args.Get(0); v != nil {
 		return v.([]api.DayPoint), args.Error(1)
 	}
 	return nil, args.Error(1)
 }
-func (m *MockStatsStore) TopGouvernorats(ctx context.Context, since time.Time, limit int) ([]api.GouvernoratStat, error) {
-	args := m.Called(ctx, since, limit)
+func (m *MockStatsStore) TopGouvernorats(ctx context.Context, since, until time.Time, limit int) ([]api.GouvernoratStat, error) {
+	args := m.Called(ctx, since, until, limit)
 	if v := args.Get(0); v != nil {
 		return v.([]api.GouvernoratStat), args.Error(1)
 	}
@@ -371,8 +371,8 @@ func (m *MockStatsStore) StockAlerts(ctx context.Context, threshold, limit int) 
 	}
 	return nil, args.Error(1)
 }
-func (m *MockStatsStore) TopProducts(ctx context.Context, since time.Time, limit int) ([]api.ProductPerf, error) {
-	args := m.Called(ctx, since, limit)
+func (m *MockStatsStore) TopProducts(ctx context.Context, since, until time.Time, limit int) ([]api.ProductPerf, error) {
+	args := m.Called(ctx, since, until, limit)
 	if v := args.Get(0); v != nil {
 		return v.([]api.ProductPerf), args.Error(1)
 	}
@@ -392,8 +392,8 @@ func (m *MockStatsStore) Deadstock(ctx context.Context, days, limit int) ([]api.
 	}
 	return nil, args.Error(1)
 }
-func (m *MockStatsStore) PaymentMethods(ctx context.Context, since time.Time) ([]api.PaymentMethodStat, error) {
-	args := m.Called(ctx, since)
+func (m *MockStatsStore) PaymentMethods(ctx context.Context, since, until time.Time) ([]api.PaymentMethodStat, error) {
+	args := m.Called(ctx, since, until)
 	if v := args.Get(0); v != nil {
 		return v.([]api.PaymentMethodStat), args.Error(1)
 	}

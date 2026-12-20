@@ -56,6 +56,14 @@ func (s *AIUsageStore) Finish(ctx context.Context, usage interfaces.AIUsage) err
 
 func (s *AIUsageStore) Summary(ctx context.Context, since time.Time) (interfaces.AIUsageSummary, error) {
 	var result interfaces.AIUsageSummary
-	err := s.db.WithContext(ctx).Model(&interfaces.AIUsage{}).Where("created_at >= ?", since).Select("COUNT(*) AS requests, COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded, COUNT(*) FILTER (WHERE status = 'failed') AS failed, COUNT(*) FILTER (WHERE usage_known) AS known_usage, COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(thoughts_tokens),0) AS thoughts_tokens").Scan(&result).Error
+	err := s.db.WithContext(ctx).Model(&interfaces.AIUsage{}).Where("created_at >= ?", since).Select(usageMetrics).Scan(&result).Error
 	return result, err
+}
+
+const usageMetrics = "COUNT(*) AS requests, COUNT(*) FILTER (WHERE status = 'succeeded') AS succeeded, COUNT(*) FILTER (WHERE status = 'failed') AS failed, COUNT(*) FILTER (WHERE usage_known) AS known_usage, COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(thoughts_tokens),0) AS thoughts_tokens"
+
+func (s *AIUsageStore) ByFlow(ctx context.Context, since time.Time) ([]interfaces.AIFlowUsage, error) {
+	rows := []interfaces.AIFlowUsage{}
+	err := s.db.WithContext(ctx).Model(&interfaces.AIUsage{}).Where("created_at >= ?", since).Select("flow, " + usageMetrics).Group("flow").Order("flow").Scan(&rows).Error
+	return rows, err
 }

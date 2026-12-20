@@ -53,6 +53,7 @@ type aiUsageStore interface {
 	Reserve(context.Context, interfaces.AIUsage, time.Time, time.Time, int, int) (bool, error)
 	Finish(context.Context, interfaces.AIUsage) error
 	Summary(context.Context, time.Time) (interfaces.AIUsageSummary, error)
+	ByFlow(context.Context, time.Time) ([]interfaces.AIFlowUsage, error)
 }
 
 type aiSettingsReader interface {
@@ -93,11 +94,21 @@ func (c *AIControl) Summary(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, ErrAIControl
 	}
-	monthly, err := c.usage.Summary(ctx, month)
+	flows, err := c.usage.ByFlow(ctx, month)
 	if err != nil {
 		return nil, ErrAIControl
 	}
-	return map[string]any{"config": config, "today": today, "month": monthly, "model": c.model}, nil
+	var monthly interfaces.AIUsageSummary
+	for _, f := range flows {
+		monthly.Requests += f.Requests
+		monthly.Succeeded += f.Succeeded
+		monthly.Failed += f.Failed
+		monthly.KnownUsage += f.KnownUsage
+		monthly.InputTokens += f.InputTokens
+		monthly.OutputTokens += f.OutputTokens
+		monthly.ThoughtsTokens += f.ThoughtsTokens
+	}
+	return map[string]any{"config": config, "today": today, "month": monthly, "flows": flows, "model": c.model}, nil
 }
 
 type aiActorKey struct{}
@@ -105,6 +116,8 @@ type aiUsageKey struct{}
 type aiUsageCapture struct {
 	mu                      sync.Mutex
 	input, output, thoughts int
+	called                  bool
+	workflow                aiWorkflow
 	known                   bool
 }
 
@@ -114,7 +127,7 @@ func WithAIActor(ctx context.Context, actor string) context.Context {
 
 func captureAIUsage(ctx context.Context, usage tokenUsage) {
 	tracker, ok := ctx.Value(aiUsageKey{}).(*aiUsageCapture)
-	if !ok || (usage.Input == 0 && usage.Output == 0 && usage.Thoughts == 0) {
+	if !ok || usage.Input < 0 || usage.Output < 0 || usage.Thoughts < 0 || (usage.Input == 0 && usage.Output == 0 && usage.Thoughts == 0) {
 		return
 	}
 	tracker.mu.Lock()
@@ -125,17 +138,17 @@ func captureAIUsage(ctx context.Context, usage tokenUsage) {
 	tracker.known = true
 }
 
-func (c *AIControl) begin(ctx context.Context, flow string) (context.Context, func(error), error) {
+func (c *AIControl) begin(ctx context.Context, flow string) (context.Context, func(error) error, error) {
+	actor, _ := ctx.Value(aiActorKey{}).(string)
+	if actor == "" {
+		return ctx, nil, ErrAIControl
+	}
 	config, err := c.Config(ctx)
 	if err != nil {
 		return ctx, nil, ErrAIControl
 	}
 	if !config.Enabled {
 		return ctx, nil, ErrAIDisabled
-	}
-	actor, _ := ctx.Value(aiActorKey{}).(string)
-	if actor == "" {
-		return ctx, nil, ErrAIControl
 	}
 	now := c.now().UTC()
 	usage := interfaces.AIUsage{ID: uuid.NewString(), ActorID: actor, Flow: flow, Model: c.model, Status: "pending", CreatedAt: now}
@@ -148,20 +161,22 @@ func (c *AIControl) begin(ctx context.Context, flow string) (context.Context, fu
 		return ctx, nil, ErrAIQuota
 	}
 	tracker := &aiUsageCapture{}
-	finish := func(err error) {
+	finish := func(err error) error {
 		usage.Status = "succeeded"
 		if err != nil {
 			usage.Status = "failed"
 		}
 		tracker.mu.Lock()
-		usage.InputTokens, usage.OutputTokens, usage.ThoughtsTokens, usage.UsageKnown = tracker.input, tracker.output, tracker.thoughts, tracker.known
+		usage.InputTokens, usage.OutputTokens, usage.ThoughtsTokens, usage.UsageKnown = tracker.input, tracker.output, tracker.thoughts, tracker.known || !tracker.called
 		tracker.mu.Unlock()
 		usage.DurationMS = c.now().Sub(now).Milliseconds()
 		persist, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		if err := c.usage.Finish(persist, usage); err != nil {
 			logrus.WithError(err).Error("AI usage recording failed")
+			return ErrAIControl
 		}
+		return nil
 	}
 	return context.WithValue(ctx, aiUsageKey{}, tracker), finish, nil
 }

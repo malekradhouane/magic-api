@@ -36,17 +36,7 @@ func NewBusinessAnalyst(ai *AIService, store analystReader) *BusinessAnalyst {
 		ai = &AIService{}
 	}
 	a := &BusinessAnalyst{store: store, control: ai.control, now: time.Now}
-	if ai.client != nil {
-		client := ai.client
-		a.classify = func(ctx context.Context, q string) (string, error) {
-			if _, ok := ctx.Value(aiUsageKey{}).(*aiUsageCapture); !ok {
-				return "", ErrAIControl
-			}
-			result, err := client.complete(ctx, routePrompt, q, nil, 32)
-			captureAIUsage(ctx, result.Usage)
-			return strings.TrimSpace(result.Text), err
-		}
-	}
+	a.classify = intentPlanner(ai.client, analystWorkflow, routePrompt)
 	return a
 }
 
@@ -82,16 +72,12 @@ func (a *BusinessAnalyst) Analyze(ctx context.Context, in analyst.Input) (r anal
 	if e != nil || from.Year() < 2000 || from.AddDate(0, 1, 0).After(now) || q == "" || utf8.RuneCountInString(q) > 400 {
 		return r, ErrAnalystInput
 	}
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	if a.control == nil {
-		return r, ErrAIControl
-	}
-	ctx, finish, err := a.control.begin(ctx, "businessAnalyst")
-	if err != nil {
-		return r, err
-	}
-	defer func() { finish(err) }()
+	return runAIWorkflow(ctx, a.control, analystWorkflow, func(ctx context.Context) (analyst.Report, error) {
+		return a.report(ctx, q, in, from)
+	})
+}
+
+func (a *BusinessAnalyst) report(ctx context.Context, q string, in analyst.Input, from time.Time) (r analyst.Report, err error) {
 	r.Period = in.Month
 	intent := ""
 	for id, spec := range reports {
@@ -115,10 +101,7 @@ func (a *BusinessAnalyst) Analyze(ctx context.Context, in analyst.Input) (r anal
 		return r, ErrAIControl
 	}
 	tracker.mu.Lock()
-	if !r.ModelCalled {
-		tracker.known = true
-	}
-	r.InputTokens, r.OutputTokens, r.UsageKnown = tracker.input, tracker.output, tracker.known
+	r.InputTokens, r.OutputTokens, r.UsageKnown = tracker.input, tracker.output, tracker.known || !tracker.called
 	tracker.mu.Unlock()
 	if r.UsageKnown && r.ModelCalled && a.inputPrice > 0 && a.outputPrice > 0 {
 		cost := (float64(r.InputTokens)*a.inputPrice + float64(r.OutputTokens)*a.outputPrice) / 1e6

@@ -236,6 +236,8 @@ func (ps *ProductStore) List(ctx context.Context, filters *api.ProductFilters) (
 	// Stock status filter: matches individual variant stock levels (threshold = 5).
 	const lowStockThreshold = 5
 	switch filters.StockStatus {
+	case "available":
+		db = db.Where("EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = products.id AND pv.stock > 0)")
 	case "out":
 		db = db.Where("EXISTS (SELECT 1 FROM product_variants pv WHERE pv.product_id = products.id AND pv.stock = 0)")
 	case "low":

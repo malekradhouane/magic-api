@@ -65,11 +65,14 @@ func newChatClient(cfg ProviderConfig) (*chatClient, error) {
 	}, nil
 }
 
-func (c *chatClient) complete(ctx context.Context, system, user string, image *imagePart, maxTokens int) (completion, error) {
+func (c *chatClient) complete(ctx context.Context, flow aiWorkflow, system, user string, image *imagePart) (completion, error) {
+	if err := claimModelCall(ctx, flow, flow.maxTokens); err != nil {
+		return completion{}, err
+	}
 	body, err := json.Marshal(chatRequest{
 		Model:     c.model,
 		Messages:  chatMessages(system, user, image),
-		MaxTokens: maxTokens,
+		MaxTokens: flow.maxTokens,
 	})
 	if err != nil {
 		return completion{}, err
@@ -97,21 +100,12 @@ func (c *chatClient) complete(ctx context.Context, system, user string, image *i
 	if err := json.Unmarshal(payload, &parsed); err != nil {
 		return completion{}, err
 	}
+	result := completion{Usage: tokenUsage{Input: parsed.Usage.PromptTokens, Output: parsed.Usage.CompletionTokens, Thoughts: parsed.Usage.CompletionTokensDetails.ReasoningTokens}}
 	if len(parsed.Choices) == 0 {
-		return completion{}, nil
+		return result, nil
 	}
-	text, err := messageText(parsed.Choices[0].Message.Content)
-	if err != nil {
-		return completion{}, err
-	}
-	return completion{
-		Text: text,
-		Usage: tokenUsage{
-			Input:    parsed.Usage.PromptTokens,
-			Output:   parsed.Usage.CompletionTokens,
-			Thoughts: parsed.Usage.CompletionTokensDetails.ReasoningTokens,
-		},
-	}, nil
+	result.Text, err = messageText(parsed.Choices[0].Message.Content)
+	return result, err
 }
 
 type chatRequest struct {

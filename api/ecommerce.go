@@ -19,7 +19,7 @@ type ProductFilters struct {
 	IsNew       *bool    `form:"is_new"`
 	IsOnSale    *bool    `form:"is_on_sale"`
 	IsFeatured  *bool    `form:"is_featured"`
-	StockStatus string   `form:"stock_status"` // all | in | low | out | low_or_out
+	StockStatus string   `form:"stock_status"` // all | available | in | low | out | low_or_out
 	Sort        string   `form:"sort"`         // relevance | newest | price-asc | price-desc
 	Search      string   `form:"search"`
 	Limit       int      `form:"limit,default=20"`

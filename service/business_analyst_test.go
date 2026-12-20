@@ -160,7 +160,7 @@ func TestAnalystLiveIntentEvaluation(t *testing.T) {
 		t.Run(tc.q, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 			defer cancel()
-			got, err := a.classify(context.WithValue(ctx, aiUsageKey{}, &aiUsageCapture{}), tc.q)
+			got, err := runAIWorkflow(WithAIActor(ctx, "evaluation"), testWorkflowControl(), analystWorkflow, func(ctx context.Context) (string, error) { return a.classify(ctx, tc.q) })
 			require.NoError(t, err)
 			require.Equal(t, tc.intent, got)
 		})

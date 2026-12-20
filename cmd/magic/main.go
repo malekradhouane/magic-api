@@ -228,6 +228,7 @@ func main() {
 	handler.SetupSalesBrief(api, authMiddleware.MiddlewareFunc(), analystStore)
 	businessAnalyst := service.NewBusinessAnalyst(aiService, analystStore)
 	businessAnalyst.SetPricing(aiCfg.PricingModel, aiCfg.InputUSDPerMillion, aiCfg.OutputUSDPerMillion)
+	handler.SetupMarketingAgent(api, authMiddleware.MiddlewareFunc(), service.NewMarketingAgent(aiService, productService))
 	handler.SetupBusinessAnalyst(api, authMiddleware.MiddlewareFunc(), businessAnalyst)
 	if rr.stores.r2Client != nil {
 		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService, rr.stores.r2Client)

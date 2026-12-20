@@ -2,7 +2,7 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,7 +25,7 @@ func NewStatsHandler(s *service.StatsService, auth gin.HandlerFunc) *StatsHandle
 // SetupRoutes registers stats routes
 // Admin (auth):
 //
-//	GET /admin/stats/overview?days=30
+//	GET /admin/stats/overview?from=2026-11-13&to=2026-12-12
 func (h *StatsHandler) SetupRoutes(g *gin.RouterGroup) {
 	admin := g.Group("/admin/stats")
 	admin.Use(h.auth)
@@ -38,18 +38,19 @@ func (h *StatsHandler) SetupRoutes(g *gin.RouterGroup) {
 // @Tags stats
 // @Produce json
 // @Param Authorization header string true "Bearer token"
-// @Param days query int false "Lookback window in days (default 30, max 365)"
+// @Param from query string false "Inclusive start date (YYYY-MM-DD, Africa/Tunis)"
+// @Param to query string false "Inclusive end date (YYYY-MM-DD, Africa/Tunis)"
+// @Param days query int false "Fallback lookback in civil days when from/to are omitted (default 30, max 366)"
 // @Success 200 {object} api.StatsOverview
 // @Router /admin/stats/overview [get]
 func (h *StatsHandler) Overview(c *gin.Context) {
-	days := 30
-	if v := c.Query("days"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			days = n
-		}
+	start, until, err := resolveStatsWindow(time.Now(), c.Query("from"), c.Query("to"), c.Query("days"))
+	if err != nil {
+		httpresp.NewErrorMessage(c, http.StatusBadRequest, err.Error())
+		return
 	}
 
-	overview, err := h.service.Overview(c.Request.Context(), days)
+	overview, err := h.service.Overview(c.Request.Context(), start, until)
 	if err != nil {
 		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
 		return
