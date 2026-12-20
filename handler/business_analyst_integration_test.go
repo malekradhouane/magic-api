@@ -98,7 +98,7 @@ func TestBusinessAnalystAPIWithPostgres(t *testing.T) {
 		require.Equal(t, int64(12), flows[0].InputTokens)
 		require.Equal(t, flows[0].AIUsageSummary, summary["month"])
 		var usage interfaces.AIUsage
-		require.NoError(t, conn.First(&usage).Error)
+		require.NoError(t, conn.WithContext(context.Background()).First(&usage).Error)
 		require.Equal(t, "succeeded", usage.Status)
 		require.Equal(t, "businessAnalyst", usage.Flow)
 		require.Equal(t, 3, usage.OutputTokens)

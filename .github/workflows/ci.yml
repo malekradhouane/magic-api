@@ -57,7 +57,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # setup-go installs the toolchain line from go.mod (go1.26.11) so govulncheck
+      # setup-go installs the toolchain line from go.mod so govulncheck
       # scans a patched standard library. gosec and govulncheck stay on these releases.
       - name: Install gosec
         run: go install github.com/securego/gosec/v2/cmd/gosec@v2.29.0
