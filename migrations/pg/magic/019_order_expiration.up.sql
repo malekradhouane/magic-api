@@ -1,5 +1,5 @@
 INSERT INTO settings (key, value)
-VALUES ('orders', '{"pending_expiration_days": 15}')
+VALUES ('orders', '{"pending_expiration_days": 30}')
 ON CONFLICT (key) DO NOTHING;
 
 CREATE INDEX orders_pending_expiration_idx ON orders (created_at, id)

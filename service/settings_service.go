@@ -12,7 +12,7 @@ import (
 	"github.com/malekradhouane/magic/store/types"
 )
 
-const DefaultPendingExpirationDays = 15
+const DefaultPendingExpirationDays = 30
 
 var ErrInvalidSetting = errors.New("invalid setting")
 

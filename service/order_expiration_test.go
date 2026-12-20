@@ -27,7 +27,7 @@ func (s expirationSettings) GetByKey(context.Context, string) (*interfaces.Setti
 func TestPendingExpirationSettings(t *testing.T) {
 	days, err := pendingExpirationDays(nil)
 	require.NoError(t, err)
-	require.Equal(t, 15, days)
+	require.Equal(t, 30, days)
 	days, err = pendingExpirationDays(interfaces.SettingsValue{"pending_expiration_days": 7.0})
 	require.NoError(t, err)
 	require.Equal(t, 7, days)
