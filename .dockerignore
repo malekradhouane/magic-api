@@ -4,4 +4,7 @@
 .git
 .gitignore
 *.md
-docker-compose.yml
+docs/
+ignore/
+deploy/.env*
+bin/

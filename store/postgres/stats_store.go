@@ -52,7 +52,7 @@ func NewStatsStore() (*StatsStore, error) {
 }
 
 // Kpis computes the headline numbers for the dashboard.
-func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time.Time, lowStockThreshold int) (*api.StatsKpis, error) {
+func (ss *StatsStore) Kpis(ctx context.Context, since, until, prevSince, prevUntil time.Time, lowStockThreshold int) (*api.StatsKpis, error) {
 	db := ss.session.GetDB().WithContext(ctx)
 	k := &api.StatsKpis{}
 
@@ -64,7 +64,7 @@ func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time
 	var cur, prev sumRow
 	if err := db.Raw(
 		`SELECT COALESCE(SUM(total_price),0) AS revenue, COUNT(*) AS cnt
-		 FROM orders WHERE status <> 'cancelled' AND created_at >= ?`, since,
+		 FROM orders WHERE status <> 'cancelled' AND created_at >= ? AND created_at < ?`, since, until,
 	).Scan(&cur).Error; err != nil {
 		return nil, fmt.Errorf("kpis revenue: %w", err)
 	}
@@ -101,7 +101,7 @@ func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time
 		`SELECT
 		   COUNT(*) FILTER (WHERE status IN ('confirmed','shipped','delivered')) AS processed,
 		   COUNT(*) FILTER (WHERE status = 'cancelled') AS cancelled
-		 FROM orders WHERE created_at >= ?`, since,
+		 FROM orders WHERE created_at >= ? AND created_at < ?`, since, until,
 	).Scan(&v).Error; err != nil {
 		return nil, fmt.Errorf("kpis validation: %w", err)
 	}
@@ -123,7 +123,7 @@ func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time
 		`SELECT
 		   COUNT(*) FILTER (WHERE status = 'delivered') AS delivered,
 		   COUNT(*) FILTER (WHERE status = 'cancelled' AND shipped_at IS NOT NULL) AS failed
-		 FROM orders WHERE created_at >= ?`, since,
+		 FROM orders WHERE created_at >= ? AND created_at < ?`, since, until,
 	).Scan(&d).Error; err != nil {
 		return nil, fmt.Errorf("kpis delivery: %w", err)
 	}
@@ -133,7 +133,7 @@ func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time
 
 	// New customers over the period.
 	if err := db.Raw(
-		`SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND created_at >= ?`, since,
+		`SELECT COUNT(*) FROM users WHERE deleted_at IS NULL AND created_at >= ? AND created_at < ?`, since, until,
 	).Scan(&k.NewCustomers).Error; err != nil {
 		return nil, fmt.Errorf("kpis customers: %w", err)
 	}
@@ -159,16 +159,16 @@ func (ss *StatsStore) Kpis(ctx context.Context, since, prevSince, prevUntil time
 }
 
 // OrdersByStatus returns counts + revenue grouped by status over the period.
-func (ss *StatsStore) OrdersByStatus(ctx context.Context, since time.Time) ([]api.StatusCount, error) {
+func (ss *StatsStore) OrdersByStatus(ctx context.Context, since, until time.Time) ([]api.StatusCount, error) {
 	var rows []api.StatusCount
 	err := ss.session.GetDB().WithContext(ctx).Raw(
 		`SELECT status,
 		        COUNT(*) AS count,
 		        COALESCE(SUM(total_price),0) AS revenue
 		 FROM orders
-		 WHERE created_at >= ?
+		 WHERE created_at >= ? AND created_at < ?
 		 GROUP BY status
-		 ORDER BY count DESC`, since,
+		 ORDER BY count DESC`, since, until,
 	).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("orders by status: %w", err)
@@ -176,18 +176,18 @@ func (ss *StatsStore) OrdersByStatus(ctx context.Context, since time.Time) ([]ap
 	return rows, nil
 }
 
-// RevenueByDay returns the daily revenue timeline (cancelled excluded). Gaps are
-// filled by the service layer.
-func (ss *StatsStore) RevenueByDay(ctx context.Context, since time.Time) ([]api.DayPoint, error) {
+// RevenueByDay returns one point per civil day in Africa/Tunis (cancelled excluded).
+// The database session stays on UTC, so the day must not come from date_trunc.
+func (ss *StatsStore) RevenueByDay(ctx context.Context, since, until time.Time) ([]api.DayPoint, error) {
 	var rows []api.DayPoint
 	err := ss.session.GetDB().WithContext(ctx).Raw(
-		`SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day,
+		`SELECT to_char((created_at AT TIME ZONE 'Africa/Tunis')::date, 'YYYY-MM-DD') AS day,
 		        COALESCE(SUM(total_price),0) AS revenue,
 		        COUNT(*) AS orders
 		 FROM orders
-		 WHERE status <> 'cancelled' AND created_at >= ?
+		 WHERE status <> 'cancelled' AND created_at >= ? AND created_at < ?
 		 GROUP BY 1
-		 ORDER BY 1`, since,
+		 ORDER BY 1`, since, until,
 	).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("revenue by day: %w", err)
@@ -196,17 +196,17 @@ func (ss *StatsStore) RevenueByDay(ctx context.Context, since time.Time) ([]api.
 }
 
 // TopGouvernorats returns the best gouvernorats by revenue over the period.
-func (ss *StatsStore) TopGouvernorats(ctx context.Context, since time.Time, limit int) ([]api.GouvernoratStat, error) {
+func (ss *StatsStore) TopGouvernorats(ctx context.Context, since, until time.Time, limit int) ([]api.GouvernoratStat, error) {
 	var rows []api.GouvernoratStat
 	err := ss.session.GetDB().WithContext(ctx).Raw(
 		`SELECT COALESCE(NULLIF(shipping_info->>'gouvernorat',''), 'Inconnu') AS gouvernorat,
 		        COUNT(*) AS orders,
 		        COALESCE(SUM(total_price),0) AS revenue
 		 FROM orders
-		 WHERE status <> 'cancelled' AND created_at >= ?
+		 WHERE status <> 'cancelled' AND created_at >= ? AND created_at < ?
 		 GROUP BY 1
 		 ORDER BY revenue DESC
-		 LIMIT ?`, since, limit,
+		 LIMIT ?`, since, until, limit,
 	).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("top gouvernorats: %w", err)
@@ -237,7 +237,7 @@ func (ss *StatsStore) StockAlerts(ctx context.Context, threshold, limit int) ([]
 }
 
 // TopProducts returns best-sellers by revenue over the period.
-func (ss *StatsStore) TopProducts(ctx context.Context, since time.Time, limit int) ([]api.ProductPerf, error) {
+func (ss *StatsStore) TopProducts(ctx context.Context, since, until time.Time, limit int) ([]api.ProductPerf, error) {
 	var rows []api.ProductPerf
 	err := ss.session.GetDB().WithContext(ctx).Raw(
 		`SELECT p.id AS product_id, p.name, p.slug, p.view_count,
@@ -247,10 +247,10 @@ func (ss *StatsStore) TopProducts(ctx context.Context, since time.Time, limit in
 		 FROM order_items oi
 		 JOIN orders o ON o.id = oi.order_id
 		 JOIN products p ON p.id = oi.product_id
-		 WHERE o.status <> 'cancelled' AND o.created_at >= ?
+		 WHERE o.status <> 'cancelled' AND o.created_at >= ? AND o.created_at < ?
 		 GROUP BY p.id, p.name, p.slug, p.view_count
 		 ORDER BY revenue DESC
-		 LIMIT ?`, since, limit,
+		 LIMIT ?`, since, until, limit,
 	).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("top products: %w", err)
@@ -318,16 +318,16 @@ func (ss *StatsStore) Deadstock(ctx context.Context, days, limit int) ([]api.Dea
 }
 
 // PaymentMethods returns the payment-method breakdown over the period.
-func (ss *StatsStore) PaymentMethods(ctx context.Context, since time.Time) ([]api.PaymentMethodStat, error) {
+func (ss *StatsStore) PaymentMethods(ctx context.Context, since, until time.Time) ([]api.PaymentMethodStat, error) {
 	var rows []api.PaymentMethodStat
 	err := ss.session.GetDB().WithContext(ctx).Raw(
 		`SELECT payment_method AS method,
 		        COUNT(*) AS count,
 		        COALESCE(SUM(total_price),0) AS revenue
 		 FROM orders
-		 WHERE status <> 'cancelled' AND created_at >= ?
+		 WHERE status <> 'cancelled' AND created_at >= ? AND created_at < ?
 		 GROUP BY payment_method
-		 ORDER BY count DESC`, since,
+		 ORDER BY count DESC`, since, until,
 	).Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("payment methods: %w", err)

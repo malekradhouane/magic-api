@@ -2,15 +2,17 @@
 // with Cloudflare R2 (which is S3-compatible).
 //
 // It is intentionally minimal: it exposes only what the API needs today,
-// namely the ability to generate presigned PUT URLs so that clients can
-// upload binary content (images) directly to R2 without streaming through
-// the Go server.
+// namely presigned PUT URLs for direct image uploads and bounded reads of
+// catalogue images for the product photo assistant.
 package r2
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,6 +22,49 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 )
+
+const MaxProductImageBytes = 5 << 20
+
+var productImageKey = regexp.MustCompile(`^products/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)$`)
+
+// ValidProductImageKey accepts only catalogue objects, never remote URLs.
+func ValidProductImageKey(key string) bool {
+	return len(key) <= 512 && productImageKey.MatchString(key)
+}
+
+// ReadProductImage reads a bounded image from the configured bucket, not an
+// arbitrary network location. MIME is determined from the content itself.
+func (c *Client) ReadProductImage(ctx context.Context, key string) ([]byte, string, error) {
+	if c == nil || !ValidProductImageKey(key) {
+		return nil, "", errors.New("invalid product image reference")
+	}
+	obj, err := c.s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.cfg.Bucket), Key: aws.String(key)})
+	if err != nil {
+		return nil, "", err
+	}
+	defer obj.Body.Close()
+	if obj.ContentLength != nil && *obj.ContentLength > MaxProductImageBytes {
+		return nil, "", errors.New("product image too large")
+	}
+	return readProductImage(obj.Body)
+}
+
+func readProductImage(r io.Reader) ([]byte, string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxProductImageBytes+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(data) > MaxProductImageBytes {
+		return nil, "", errors.New("product image too large")
+	}
+	mime := http.DetectContentType(data)
+	switch mime {
+	case "image/jpeg", "image/png", "image/webp":
+		return data, mime, nil
+	default:
+		return nil, "", errors.New("unsupported product image format")
+	}
+}
 
 // Config carries the values required to talk to a single S3-compatible
 // bucket. The same struct works for Cloudflare R2 (prod) and MinIO (local

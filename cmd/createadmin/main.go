@@ -14,7 +14,7 @@
 // Security Notes:
 //   - Password must be at least 8 characters
 //   - Email is normalized to lowercase
-//   - If user already exists, it will be upgraded to admin role
+//   - An existing password administrator keeps its role; only the password is replaced
 //   - The user is created with email_verified=true and is_active=true
 //
 // The PostgreSQL connection is resolved via config/magic.yaml (port) and
@@ -31,6 +31,7 @@ import (
 	"github.com/joho/godotenv"
 	"github.com/sirupsen/logrus"
 
+	"github.com/malekradhouane/magic/errs"
 	"github.com/malekradhouane/magic/magic/configmanager"
 	"github.com/malekradhouane/magic/pkg/interfaces"
 	"github.com/malekradhouane/magic/store"
@@ -100,29 +101,33 @@ func main() {
 	ctx := context.Background()
 	userStore := store.Users()
 
-	// Check if admin already exists
-	existing, _ := userStore.GetUserByEmail(ctx, email)
-	if existing != nil {
-		logger.WithField("email", email).Info("user already exists, updating role to admin")
-		if _, err := userStore.UpdateUserFields(ctx, existing.ID.String(), map[string]interface{}{
-			"role": "admin",
-		}); err != nil {
-			logger.WithError(err).Fatal("failed to update existing user role")
-		}
-		logger.WithFields(logrus.Fields{"email": email, "id": existing.ID}).Info("admin role set successfully")
-		return
-	}
-
 	hashedPassword, err := encrypt.Hash(password)
 	if err != nil {
 		logger.WithError(err).Fatal("failed to hash password")
+	}
+	existing, err := userStore.GetUserByEmail(ctx, email)
+	if err != nil && !errs.IsNoSuchEntityError(err) {
+		logger.WithError(err).Fatal("failed to look up account")
+	}
+	if existing != nil {
+		if existing.Role != "admin" && existing.Role != "superadmin" && existing.Role != "root" {
+			logger.Fatal("bootstrap requires a new email or an existing administrator")
+		}
+		if existing.Provider != "password" {
+			logger.Fatal("bootstrap requires a password administrator")
+		}
+		if _, err = userStore.UpdateUserFields(ctx, existing.ID.String(), map[string]interface{}{"password_hash": string(hashedPassword), "is_active": true, "email_verified": true}); err != nil {
+			logger.WithError(err).Fatal("failed to update administrator")
+		}
+		logger.WithFields(logrus.Fields{"email": email, "role": existing.Role}).Info("administrator password updated")
+		return
 	}
 
 	user := &interfaces.User{
 		Email:         email,
 		PasswordHash:  string(hashedPassword),
 		Provider:      "password",
-		Role:          "admin",
+		Role:          "superadmin",
 		Username:      username,
 		FirstName:     firstName,
 		LastName:      lastName,
@@ -130,7 +135,7 @@ func main() {
 		IsActive:      true,
 	}
 
-	created, err := userStore.CreateUser(ctx, user, "", "admin")
+	created, err := userStore.CreateUser(ctx, user, "", "superadmin")
 	if err != nil {
 		logger.WithError(err).Fatal("failed to create admin user")
 	}

@@ -147,9 +147,8 @@ func (os *OrderService) orderTrackingURL(order *interfaces.Order) string {
 		base = "http://localhost:3000"
 	}
 	u := fmt.Sprintf("%s/orders/%s", base, order.ID.String())
-	phone := strings.TrimSpace(order.ShippingInfo.Phone)
-	if phone != "" {
-		return u + "?phone=" + url.QueryEscape(phone)
+	if token := os.GuestToken(order); token != "" {
+		return u + "#tracking=" + url.QueryEscape(token)
 	}
 	return u
 }
@@ -196,9 +195,18 @@ func (os *OrderService) buildOrderConfirmationData(order *interfaces.Order) temp
 		Subtotal:        formatMoney(order.Subtotal, order.Currency),
 		ShippingFee:     formatMoney(order.ShippingFee, order.Currency),
 		TotalPrice:      formatMoney(order.TotalPrice, order.Currency),
-		PaymentMethod:   formatPaymentMethod(order.PaymentMethod),
+		PaymentMethod:   formatPaymentMethod(order),
 		ShippingAddress: strings.Join(addrParts, ", "),
 		ShippingPhone:   si.Phone,
+		ShippingLabel:   "Livraison",
+		AddressLabel:    "Livraison",
+	}
+	if order.FulfillmentType == interfaces.FulfillmentPickup {
+		data.ShippingLabel = "Retrait boutique"
+		data.AddressLabel = "Boutique de retrait"
+		if name, _ := order.StoreSnapshot["name"].(string); strings.TrimSpace(name) != "" {
+			data.ShippingAddress = strings.TrimSpace(name + " — " + data.ShippingAddress)
+		}
 	}
 	if order.DiscountAmount > 0 {
 		data.HasDiscount = true
@@ -218,8 +226,14 @@ func formatMoney(amount float64, currency string) string {
 	return fmt.Sprintf("%.2f %s", amount, currency)
 }
 
-func formatPaymentMethod(method string) string {
-	switch method {
+func formatPaymentMethod(order *interfaces.Order) string {
+	if order == nil {
+		return ""
+	}
+	if order.FulfillmentType == interfaces.FulfillmentPickup && order.PaymentMethod == interfaces.PaymentMethodCash {
+		return "Paiement en boutique"
+	}
+	switch order.PaymentMethod {
 	case interfaces.PaymentMethodCash:
 		return "Paiement à la livraison (espèces)"
 	case interfaces.PaymentMethodCard:
@@ -231,6 +245,6 @@ func formatPaymentMethod(method string) string {
 	case interfaces.PaymentMethodKonnect:
 		return "Konnect"
 	default:
-		return method
+		return order.PaymentMethod
 	}
 }

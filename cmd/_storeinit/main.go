@@ -64,37 +64,9 @@ func Setup() (*Resources, error) {
 
 		switch driver := strings.ToLower(repoConfig.Driver); driver {
 		case config.DriverPostgreSQL:
-			// Build database URI from environment variables if not provided
-
-			host := os.Getenv("DB_HOST")
-			port := os.Getenv("DB_PORT")
-			user := os.Getenv("DB_LOGIN")
-			password := os.Getenv("DB_PASSWORD")
-			dbname := os.Getenv("DB_NAME")
-			dbURI := ""
-			// Debug logging
-			fmt.Printf("DEBUG: DB_HOST=%s, DB_PORT=%s, DB_LOGIN=%s, DB_PASSWORD=***, DB_NAME=%s\n",
-				host, port, user, dbname)
-
-			// Allow overriding SSL mode via environment variable. Defaults to "require" for production.
-			sslmode := os.Getenv("MAGIC_PG_SSLMODE")
-			if sslmode == "" {
-				sslmode = "require"
-			}
-
-			if host != "" && user != "" && password != "" && dbname != "" {
-				if port == "" {
-					port = "5432"
-				}
-				dbURI = fmt.Sprintf("postgresql://%s:%s@%s:%s/%s?sslmode=%s", user, password, host, port, dbname, sslmode)
-				fmt.Printf("DEBUG: Built dbURI=%s\n", dbURI)
-			} else {
-				fmt.Printf("DEBUG: Missing required environment variables\n")
-			}
-
 			adapter, err := repo_pg.NewAdapterBuilder().
 				SetName(repoConfig.Name).
-				SetDatabaseURI(dbURI).
+				SetDatabaseURI(repoConfig.DatabaseURI).
 				SetSchemaFolder(repoConfig.SchemaFolder).
 				SetForceSchemaVersion(repoConfig.ForceSchemaVersion).
 				Build()

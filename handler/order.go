@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/asaskevich/govalidator"
@@ -27,8 +29,8 @@ type OrderHandler struct {
 }
 
 // NewOrderHandler constructs an OrderHandler. guestLookupRL is applied to
-// the guest order-lookup endpoint (GET /orders/:id?phone=…) to slow down
-// brute-force attempts on the phone parameter. If nil, a no-op is used.
+// the guest order-lookup endpoint (GET /orders/:id) to slow down
+// repeated tracking requests. If nil, a no-op is used.
 func NewOrderHandler(
 	s *service.OrderService,
 	auth, optionalAuth gin.HandlerFunc,
@@ -49,7 +51,7 @@ func NewOrderHandler(
 // Public:
 //
 //	POST /orders                    (guest checkout supported)
-//	GET  /orders/:id?phone=...       (guest lookup with phone validation)
+//	GET  /orders/:id                 (signed guest lookup or owner session)
 //
 // Auth:
 //
@@ -62,8 +64,8 @@ func NewOrderHandler(
 //	PATCH /admin/orders/:id
 func (h *OrderHandler) SetupRoutes(g *gin.RouterGroup) {
 	// Public (guest-friendly); optionalAuth links orders to logged-in users when a Bearer token is sent.
-	g.POST("/orders", h.optionalAuth, h.Create)
-	// Guest lookup is rate-limited to defeat phone-number / order-id enumeration.
+	g.POST("/orders", middleware.NewRateLimiter(10, 15*time.Minute).Middleware(), h.optionalAuth, h.Create)
+	// Limit repeated guest tracking requests.
 	g.GET("/orders/:id", h.guestLookupRL, h.optionalAuth, h.Get)
 
 	// Authenticated (current user)
@@ -110,67 +112,64 @@ func (h *OrderHandler) Create(c *gin.Context) {
 	req.ShippingInfo.Phone = normalizedPhone
 
 	// Try to extract user ID from JWT (optional for guest checkout)
+	req.CheckoutKey = c.GetHeader("Idempotency-Key")
 	userID := extractUserIDOptional(c)
 
 	order, err := h.service.Create(c.Request.Context(), &req, userID)
 	if err != nil {
-		httpresp.NewErrorMessage(c, http.StatusBadRequest, err.Error())
+		var changed *service.OrderPriceChanged
+		if errors.As(err, &changed) {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "error": changed.Error(), "quote": changed})
+			return
+		}
+		status, message := publicOrderError(err)
+		httpresp.NewErrorMessage(c, status, message)
 		return
 	}
 
 	httpresp.NewResult(c, http.StatusCreated, &api.OrderResponse{
-		Success: true,
-		OrderID: order.ID.String(),
-		Order:   order,
+		Success:    true,
+		OrderID:    order.ID.String(),
+		GuestToken: h.service.GuestToken(order),
+		Order:      order,
 	})
 }
 
 // Get returns an order by ID
-// For guest checkout, the phone query param is required to authorize access.
+// Guest orders require a scoped tracking token.
 // @Summary Get order
 // @Tags orders
 // @Produce json
 // @Param id path string true "Order ID"
-// @Param phone query string false "Phone (required for guest orders)"
+// @Param X-Order-Token header string false "Guest tracking token"
 // @Success 200 {object} interfaces.Order
 // @Router /orders/{id} [get]
 func (h *OrderHandler) Get(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
 	id := c.Param("id")
-	phone := c.Query("phone")
-
-	// If phone is provided, validate it matches (guest mode)
-	if phone != "" {
-		order, err := h.service.GetForCustomer(c.Request.Context(), id, phone)
-		if err != nil {
-			if errors.Is(err, errs.ErrNoSuchEntity) {
-				httpresp.NewErrorMessage(c, http.StatusNotFound, "order not found")
-				return
-			}
-			httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
-			return
-		}
-		httpresp.NewResult(c, http.StatusOK, order)
-		return
-	}
-
-	// Otherwise require auth
 	userID := extractUserIDOptional(c)
-	if userID == "" {
-		httpresp.NewErrorMessage(c, http.StatusUnauthorized, "authentication or phone required")
+	guest := h.service.ValidGuestToken(id, c.GetHeader("X-Order-Token"))
+	if userID == "" && !guest {
+		httpresp.NewErrorMessage(c, http.StatusUnauthorized, "order authorization required")
 		return
 	}
-
 	order, err := h.service.Get(c.Request.Context(), id)
 	if err != nil {
 		if errors.Is(err, errs.ErrNoSuchEntity) {
 			httpresp.NewErrorMessage(c, http.StatusNotFound, "order not found")
 			return
 		}
-		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "order lookup failed")
 		return
 	}
 
 	// Verify ownership
+	if order.UserID == nil && guest {
+		view := *order
+		view.Metadata = nil
+		httpresp.NewResult(c, http.StatusOK, &view)
+		return
+	}
 	if order.UserID == nil || order.UserID.String() != userID {
 		httpresp.NewErrorMessage(c, http.StatusForbidden, "you do not own this order")
 		return
@@ -311,4 +310,13 @@ func parseIntQuery(c *gin.Context, key string, def int) (int, error) {
 		return def, err
 	}
 	return n, nil
+}
+
+func publicOrderError(err error) (int, string) {
+	message := err.Error()
+	lower := strings.ToLower(message)
+	if strings.Contains(lower, "failed to") || strings.Contains(lower, "pq:") || strings.Contains(lower, "sqlstate") {
+		return http.StatusInternalServerError, "order could not be created"
+	}
+	return http.StatusBadRequest, message
 }

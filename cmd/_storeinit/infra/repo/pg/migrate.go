@@ -16,7 +16,7 @@ func (adapter *Adapter) Migrate(ctx context.Context, req domain.MigrateRequest) 
 
 	migration, err := migrate.New(adapter.migrationFolder, adapter.dbURI)
 	if err != nil {
-		resp.Err = err
+		resp.Err = errors.New("unable to open migration source or database connection")
 		return resp
 	}
 	defer migration.Close()

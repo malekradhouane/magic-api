@@ -132,6 +132,9 @@ func (ps *ProductService) GetBySlug(ctx context.Context, slug string) (*interfac
 		}
 		return nil, err
 	}
+	if product == nil || !product.IsActive || product.DeletedAt != nil {
+		return nil, errs.ErrNoSuchEntity
+	}
 	ps.bumpViewCount(ctx, product.ID.String())
 	return product, nil
 }

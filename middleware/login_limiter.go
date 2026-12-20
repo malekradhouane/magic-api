@@ -55,10 +55,15 @@ func LoginRateLimit(ipLimit, emailLimit *RateLimiter) gin.HandlerFunc {
 				c.Request.Body = io.NopCloser(bytes.NewReader(body))
 
 				var creds struct {
-					Email string `json:"email"`
+					Email    string `json:"email"`
+					Username string `json:"username"`
 				}
 				if json.Unmarshal(body, &creds) == nil {
-					email := strings.ToLower(strings.TrimSpace(creds.Email))
+					identifier := creds.Username
+					if c.FullPath() == "/api/forgot-password" {
+						identifier = creds.Email
+					}
+					email := strings.ToLower(strings.TrimSpace(identifier))
 					if email != "" && !emailLimit.Allow("email:"+email) {
 						httpresp.NewErrorMessage(c, http.StatusTooManyRequests,
 							"too many attempts for this account, try again later")

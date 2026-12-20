@@ -1,45 +1,36 @@
 package middleware
 
 import (
-	"encoding/json"
+	"net/http"
 
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
 )
 
-// OptionalJWTMiddleware parses a Bearer token when present and attaches JWT
-// claims to the context. Invalid or missing tokens do not block the request.
+// OptionalJWTMiddleware attaches a valid session when the caller sends one.
+// An expired or malformed credential is ignored so a guest can still check out
+// or open a tracking link. A signed token that fails the account checks is rejected.
 func OptionalJWTMiddleware(mw *jwt.GinJWTMiddleware) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		claims, err := mw.GetClaimsFromJWT(c)
-		if err != nil {
+		if c.GetHeader("Authorization") == "" {
 			c.Next()
 			return
 		}
-		if !optionalClaimsNotExpired(mw, claims) {
+		token, err := mw.ParseToken(c)
+		if err != nil || token == nil || !token.Valid {
+			c.Request.Header.Del("Authorization")
 			c.Next()
 			return
 		}
-
+		claims := jwt.ExtractClaimsFromToken(token)
 		c.Set("JWT_PAYLOAD", claims)
 		identity := mw.IdentityHandler(c)
-		if identity != nil {
-			c.Set(mw.IdentityKey, identity)
+		if identity == nil || !mw.Authorizator(identity, c) {
+			mw.Unauthorized(c, http.StatusForbidden, "invalid session")
+			c.Abort()
+			return
 		}
+		c.Set(mw.IdentityKey, identity)
 		c.Next()
-	}
-}
-
-func optionalClaimsNotExpired(mw *jwt.GinJWTMiddleware, claims jwt.MapClaims) bool {
-	switch v := claims[mw.ExpField].(type) {
-	case nil:
-		return false
-	case float64:
-		return int64(v) >= mw.TimeFunc().Unix()
-	case json.Number:
-		n, err := v.Int64()
-		return err == nil && n >= mw.TimeFunc().Unix()
-	default:
-		return false
 	}
 }

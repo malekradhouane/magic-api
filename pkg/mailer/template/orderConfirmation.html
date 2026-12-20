@@ -61,7 +61,7 @@
 
     <div class="totals">
         <div class="row"><span>Sous-total: </span><span>{{.Subtotal}}</span></div>
-        <div class="row"><span>Livraison: </span><span>{{.ShippingFee}}</span></div>
+        <div class="row"><span>{{.ShippingLabel}}: </span><span>{{.ShippingFee}}</span></div>
         {{if .HasDiscount}}
         <div class="row"><span>Remise{{if .HasPromo}} ({{.PromoCode}}){{end}}: </span><span> -{{.DiscountAmount}}</span></div>
         {{end}}
@@ -69,7 +69,7 @@
     </div>
 
     <div class="block">
-        <h2>Livraison</h2>
+        <h2>{{.AddressLabel}}</h2>
         <p style="margin:0;">{{.ShippingAddress}}</p>
         <p style="margin:8px 0 0;">Tél. : {{.ShippingPhone}}</p>
     </div>

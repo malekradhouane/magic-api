@@ -10,19 +10,18 @@ import (
 	"time"
 	_ "time/tzdata" // required to embed timezone data directly into the Go binary.
 
-	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
 	swaggerFiles "github.com/swaggo/files"     // swagger embed files
 	ginSwagger "github.com/swaggo/gin-swagger" // gin-swagger middleware
 
 	"github.com/malekradhouane/magic/auth"
-	"github.com/malekradhouane/magic/docs"
 	"github.com/malekradhouane/magic/handler"
 	"github.com/malekradhouane/magic/middleware"
 	"github.com/malekradhouane/magic/pkg/sse"
 	"github.com/malekradhouane/magic/service"
 	"github.com/malekradhouane/magic/store"
+	"github.com/malekradhouane/magic/store/postgres"
 	"github.com/malekradhouane/magic/utils/httpresp"
 )
 
@@ -43,7 +42,7 @@ const (
 // @license.name Apache 2.0
 // @license.url http://www.apache.org/licenses/LICENSE-2.0.html
 
-// @host localhost:5001
+// @host localhost:5002
 // @BasePath /api
 // @query.collection.format multi
 
@@ -64,7 +63,9 @@ func main() {
 		rr.Shutdown(err) // Will exit
 	}
 
-	auth.Init()
+	if err := auth.Init(); err != nil {
+		rr.Shutdown(err)
+	}
 	itconfig := rr.cman.Magic()
 
 	errorChan := make(chan error, 1)
@@ -96,8 +97,6 @@ func main() {
 
 	// Route not found
 	r.NoRoute(authMiddleware.MiddlewareFunc(), func(c *gin.Context) {
-		claims := jwt.ExtractClaims(c)
-		rr.logger.Printf("NoRoute claims: %#v\n", claims)
 		httpresp.NewErrorMessage(c, http.StatusNotFound, "No resource is found.")
 	})
 
@@ -170,6 +169,9 @@ func main() {
 		rr.logger,
 	)
 
+	orderService.SetTrackingKey(authMiddleware.Key)
+	orderService.SetBoutiqueStore(store.Boutiques())
+
 	// Real-time admin notifications (SSE). The hub fans out events to every
 	// connected admin; the order service pushes a "new_order" event on create.
 	notificationHub := sse.NewHub()
@@ -208,13 +210,36 @@ func main() {
 	addressHandler := handler.NewAddressHandler(addressService, authMiddleware.MiddlewareFunc())
 	addressHandler.SetupRoutes(api)
 
-	promoHandler := handler.NewPromoHandler(promoService, authMiddleware.MiddlewareFunc(), promoValidateLimiter.Middleware())
+	promoHandler := handler.NewPromoHandler(promoService, authMiddleware.MiddlewareFunc(), middleware.OptionalJWTMiddleware(authMiddleware), promoValidateLimiter.Middleware())
 	promoHandler.SetupRoutes(api)
+
+	boutiqueService := service.NewBoutiqueService(store.Boutiques(), rr.logger)
+	boutiqueHandler := handler.NewBoutiqueHandler(boutiqueService, authMiddleware.MiddlewareFunc())
+	boutiqueHandler.SetupRoutes(api)
 
 	// Dashboard statistics (admin only)
 	statsService := service.NewStatsService(store.Stats(), settingsService, rr.logger)
 	statsHandler := handler.NewStatsHandler(statsService, authMiddleware.MiddlewareFunc())
 	statsHandler.SetupRoutes(api)
+	aiCfg := rr.cman.Magic().AI
+	applyAIEnvOverrides(&aiCfg)
+	aiService := service.NewAIService(service.ProviderConfig{
+		APIKey:  aiCfg.APIKey,
+		Model:   aiCfg.Model,
+		BaseURL: aiCfg.BaseURL,
+	})
+	aiService.SetControl(service.NewAIControl(settingsService, postgres.NewAIUsageStore(rr.stores.postgresClient.Session().GetDB()), aiCfg.Model))
+	analystStore := postgres.NewAnalystStore(rr.stores.postgresClient.Session().GetDB())
+	handler.SetupSalesBrief(api, authMiddleware.MiddlewareFunc(), analystStore)
+	businessAnalyst := service.NewBusinessAnalyst(aiService, analystStore)
+	businessAnalyst.SetPricing(aiCfg.PricingModel, aiCfg.InputUSDPerMillion, aiCfg.OutputUSDPerMillion)
+	handler.SetupMarketingAgent(api, authMiddleware.MiddlewareFunc(), service.NewMarketingAgent(aiService, productService))
+	handler.SetupBusinessAnalyst(api, authMiddleware.MiddlewareFunc(), businessAnalyst)
+	if rr.stores.r2Client != nil {
+		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService, rr.stores.r2Client)
+	} else {
+		handler.SetupAIRoutes(api, authMiddleware.MiddlewareFunc(), aiService)
+	}
 
 	// Application settings (admin only)
 	settingsHandler := handler.NewSettingsHandler(settingsService, authMiddleware.MiddlewareFunc())
@@ -242,14 +267,15 @@ func main() {
 	uploadHandler := handler.NewUploadHandler(rr.stores.r2Client, authMiddleware.MiddlewareFunc())
 	uploadHandler.SetupRoutes(api)
 
-	// Serve swagger documentation (only in dev mode)
-	if os.Getenv("MODE") == "dev" || os.Getenv("GIN_MODE") != "release" {
-		r.GET("/swagger/*any", setDocumentationInfo, ginSwagger.WrapHandler(swaggerFiles.Handler))
+	// Serve swagger documentation (only in explicit dev mode).
+	if os.Getenv("MODE") == "dev" {
+		r.StaticFile("/openapi.json", "docs/swagger.json")
+		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler, ginSwagger.URL("/openapi.json")))
 	}
 
 	// Starts up server with hardened timeouts to mitigate Slowloris-style
-	// attacks and resource exhaustion. Values are intentionally conservative
-	// for a JSON API; bump WriteTimeout when serving large file downloads.
+	// attacks and resource exhaustion. WriteTimeout leaves room for the
+	// catalogue assistant, which may wait on the provider before writing.
 	httpConfig := itconfig.HttpServer
 	listenAddr := fmt.Sprintf("%s:%d", httpConfig.Listen, httpConfig.Port)
 	srv := &http.Server{
@@ -257,9 +283,10 @@ func main() {
 		Handler:           r,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
-		MaxHeaderBytes:    1 << 20, // 1 MiB
+		// Covers the catalogue assistant, whose handler may wait up to 25s on the provider.
+		WriteTimeout:   45 * time.Second,
+		IdleTimeout:    60 * time.Second,
+		MaxHeaderBytes: 1 << 20, // 1 MiB
 	}
 	go func() {
 		if httpConfig.TLS {
@@ -274,17 +301,22 @@ func main() {
 		}
 	}()
 
+	// Recheck pending reservations at startup and once per hour.
+	expirationCtx, stopExpiration := context.WithCancel(context.Background())
+	expirationDone := make(chan struct{})
+	go func() {
+		defer close(expirationDone)
+		orderService.RunPendingExpiration(expirationCtx)
+	}()
+
 	// Accept user break
 	rr.logger.Info("Magic is running ...")
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	<-done
 	close(done)
+	stopExpiration()
+	<-expirationDone
 
 	rr.Shutdown(nil)
-}
-
-func setDocumentationInfo(c *gin.Context) {
-	docs.SwaggerInfo.Version = "1.0"
-	docs.SwaggerInfo.Host = c.Request.Host
 }

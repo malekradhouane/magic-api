@@ -18,7 +18,7 @@ func (builder *builder) Build() (*Adapter, error) {
 
 	u, err := url.Parse(builder.dbURI)
 	if err != nil {
-		return nil, errors.Join(ErrRepo, err)
+		return nil, errors.Join(ErrRepo, errors.New("invalid database URI"))
 	}
 	builder.dbURI = u.String()
 

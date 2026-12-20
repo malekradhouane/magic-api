@@ -32,6 +32,11 @@ func (m *MockUserStore) Get(ctx context.Context, id string) (*interfaces.User, e
 	}
 	return res, args.Error(1)
 }
+func (m *MockUserStore) FindByProviderID(ctx context.Context, provider, subject string) (*interfaces.User, error) {
+	args := m.Called(ctx, provider, subject)
+	user, _ := args.Get(0).(*interfaces.User)
+	return user, args.Error(1)
+}
 func (m *MockUserStore) GetUserByEmail(ctx context.Context, email string) (*interfaces.User, error) {
 	args := m.Called(ctx, email)
 	var res *interfaces.User
@@ -111,6 +116,10 @@ func (m *MockUserStore) GetValidationToken(ctx context.Context, token string) (*
 }
 func (m *MockUserStore) DeleteValidationToken(ctx context.Context, token string) error {
 	args := m.Called(ctx, token)
+	return args.Error(0)
+}
+func (m *MockUserStore) ConsumeValidationToken(ctx context.Context, digest, tokenType string, fields map[string]interface{}) error {
+	args := m.Called(ctx, digest, tokenType, fields)
 	return args.Error(0)
 }
 func (m *MockUserStore) Close() error { return nil }
@@ -308,7 +317,7 @@ func TestUserService_UpdateUser_NotFound(t *testing.T) {
 	mus := new(MockUserStore)
 	svc := NewUserService(mus, nil)
 
-	mus.On("UpdateUser", mock.Anything, "missing", mock.Anything).
+	mus.On("UpdateUserFields", mock.Anything, "missing", mock.Anything).
 		Return((*interfaces.User)(nil), errs.ErrNoSuchEntity)
 
 	_, err := svc.UpdateUser(context.Background(), "missing", &api.UpdateUserRequest{
@@ -325,7 +334,7 @@ func TestUserService_UpdateUser_PhoneNormalization(t *testing.T) {
 	svc := NewUserService(mus, nil)
 
 	uid := uuid.New()
-	mus.On("UpdateUser", mock.Anything, uid.String(), mock.Anything).
+	mus.On("UpdateUserFields", mock.Anything, uid.String(), mock.Anything).
 		Return(&interfaces.User{ID: uid, PhoneNumber: "+21622334455"}, nil)
 
 	got, err := svc.UpdateUser(context.Background(), uid.String(), &api.UpdateUserRequest{

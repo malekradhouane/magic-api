@@ -9,9 +9,13 @@ tmp/
 config/config.yaml
 .github/workflows/kubeconfig.yaml
 
-/docs
+# Ignore generated Swagger and local notes, keep the maintained guide.
+/docs/*
+!/docs/AUTHENTICATION_API.md
 /bin/magic
 .DS_Store
 /deploy/.env.*
 /deploy/.env.local
 
+/ignore
+!/deploy/.env.prod.example

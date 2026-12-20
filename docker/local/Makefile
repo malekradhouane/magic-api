@@ -1,17 +1,7 @@
-.PHONY: up
+.PHONY: up stop down
 up:
-	@docker-compose up -d
-	@echo "UP"
-
-.PHONY: stop
+	$(MAKE) -C ../.. local
 stop:
-	@docker-compose stop
-	@echo "STOP"
-
-.PHONY: down
+	$(MAKE) -C ../.. local-stop
 down:
-	@docker-compose down --volumes --remove-orphans
-	@echo "DOWN"
-
-.PHONY: reset
-reset: down up
+	$(MAKE) -C ../.. local-down

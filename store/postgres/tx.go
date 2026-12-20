@@ -1,26 +1,35 @@
 package postgres
 
-import "gorm.io/gorm"
+import (
+	"context"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
 
-// withTransaction runs fn inside a GORM transaction. If fn returns an error
-// the transaction is rolled back. A panic inside fn is rolled back and then
-// re-raised so the caller's deferred handlers (and pprof / sentry) still see it.
-func withTransaction(db *gorm.DB, fn func(tx *gorm.DB) error) error {
-	tx := db.Begin()
-	if tx.Error != nil {
-		return tx.Error
+func withTransaction(db *gorm.DB, fn func(*gorm.DB) error) error {
+	return db.Transaction(fn)
+}
+
+type checkoutTransactionKey struct{}
+
+func (c *Client) db(ctx context.Context) *gorm.DB {
+	if tx, ok := ctx.Value(checkoutTransactionKey{}).(*gorm.DB); ok {
+		return tx.WithContext(ctx)
 	}
-	defer func() {
-		if r := recover(); r != nil {
-			tx.Rollback()
-			panic(r) // re-raise so observability tooling can capture it
-		}
-	}()
+	return c.session.GetDB().WithContext(ctx)
+}
 
-	if err := fn(tx); err != nil {
-		tx.Rollback()
-		return err
+// Serialize checkout decisions on the order, product or promo being changed.
+func (c *Client) checkoutRead(ctx context.Context) *gorm.DB {
+	db := c.db(ctx)
+	if ctx.Value(checkoutTransactionKey{}) != nil {
+		return db.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
+	return db
+}
 
-	return tx.Commit().Error
+func (os *OrderStore) InTransaction(ctx context.Context, fn func(context.Context) error) error {
+	return os.db(ctx).Transaction(func(tx *gorm.DB) error {
+		return fn(context.WithValue(ctx, checkoutTransactionKey{}, tx))
+	})
 }

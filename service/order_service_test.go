@@ -203,7 +203,7 @@ func TestOrderService_Create_FreeShipping(t *testing.T) {
 		ShippingFee: 0,
 	}
 	orderStore.On("Create", mock.Anything, mock.MatchedBy(func(o *interfaces.Order) bool {
-		return o.ShippingFee == 0 // free shipping when subtotal >= 150
+		return o.ShippingFee == 0 && o.Metadata.Bool("stock_reserved")
 	}), mock.Anything).Return(createdOrder, nil)
 
 	got, err := svc.Create(context.Background(), &api.CreateOrderRequest{
@@ -239,7 +239,7 @@ func TestOrderService_Create_WithShippingFee(t *testing.T) {
 	prodStore.On("DecrementVariantStock", mock.Anything, prodID.String(), "M", "Noir", 1).Return(nil)
 
 	orderStore.On("Create", mock.Anything, mock.MatchedBy(func(o *interfaces.Order) bool {
-		return o.ShippingFee == DefaultStandardShippingFee
+		return o.ShippingFee == DefaultStandardShippingFee && o.Metadata.Bool("stock_reserved")
 	}), mock.Anything).Return(&interfaces.Order{
 		ID: uuid.New(), OrderNumber: "AFR-TEST", ShippingFee: DefaultStandardShippingFee,
 	}, nil)
@@ -341,38 +341,6 @@ func TestOrderService_GetForAdmin_Empty(t *testing.T) {
 	_, err := svc.GetForAdmin(context.Background(), "")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, errs.ErrNoSuchEntity))
-}
-
-// ---------------------------------------------------------------------------
-// OrderService.GetForCustomer
-// ---------------------------------------------------------------------------
-
-func TestOrderService_GetForCustomer_MissingPhone(t *testing.T) {
-	t.Parallel()
-	svc := newTestOrderService(
-		new(MockOrderStore), new(MockProductStore),
-		new(MockPromoStore), new(MockUserStore), new(MockAddressStore),
-	)
-
-	_, err := svc.GetForCustomer(context.Background(), "id", "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "phone is required")
-}
-
-func TestOrderService_GetForCustomer_Success(t *testing.T) {
-	t.Parallel()
-	orderStore := new(MockOrderStore)
-	svc := newTestOrderService(
-		orderStore, new(MockProductStore),
-		new(MockPromoStore), new(MockUserStore), new(MockAddressStore),
-	)
-
-	orderStore.On("GetByPhone", mock.Anything, "id-1", "+21622334455").
-		Return(&interfaces.Order{ID: uuid.New()}, nil)
-
-	got, err := svc.GetForCustomer(context.Background(), "id-1", "+21622334455")
-	require.NoError(t, err)
-	assert.NotNil(t, got)
 }
 
 // ---------------------------------------------------------------------------
@@ -640,21 +608,22 @@ func TestFormatPaymentMethod(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		method string
-		want   string
+		name  string
+		order *interfaces.Order
+		want  string
 	}{
-		{interfaces.PaymentMethodCash, "Paiement à la livraison (espèces)"},
-		{interfaces.PaymentMethodCard, "Carte bancaire"},
-		{interfaces.PaymentMethodD17, "D17"},
-		{interfaces.PaymentMethodPaymee, "Paymee"},
-		{interfaces.PaymentMethodKonnect, "Konnect"},
-		{"unknown", "unknown"},
+		{"cash", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCash}, "Paiement à la livraison (espèces)"},
+		{"pickup", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCash, FulfillmentType: interfaces.FulfillmentPickup}, "Paiement en boutique"},
+		{"card", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodCard}, "Carte bancaire"},
+		{"d17", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodD17}, "D17"},
+		{"paymee", &interfaces.Order{PaymentMethod: interfaces.PaymentMethodPaymee}, "Paymee"},
+		{"unknown", &interfaces.Order{PaymentMethod: "unknown"}, "unknown"},
 	}
 
 	for _, tc := range tests {
-		t.Run(tc.method, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			assert.Equal(t, tc.want, formatPaymentMethod(tc.method))
+			assert.Equal(t, tc.want, formatPaymentMethod(tc.order))
 		})
 	}
 }

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/malekradhouane/magic/errs"
 	"github.com/malekradhouane/magic/pkg/interfaces"
@@ -125,6 +127,18 @@ func (us *UserStore) GetUserByEmail(ctx context.Context, email string) (*interfa
 	return u, nil
 }
 
+func (us *UserStore) FindByProviderID(ctx context.Context, provider, subject string) (*interfaces.User, error) {
+	var user interfaces.User
+	err := us.session.GetDB().WithContext(ctx).Where("provider = ? AND provider_id = ?", provider, subject).Take(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errs.ErrNoSuchEntity
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
+
 // FindByEmailAndProvider retrieves a user by email and provider
 func (us *UserStore) FindByEmailAndProvider(ctx context.Context, email string, provider string) (*interfaces.User, error) {
 	u := new(interfaces.User)
@@ -153,6 +167,9 @@ func (us *UserStore) Authenticate(ctx context.Context, login *interfaces.Credent
 			return nil, errs.ErrNoSuchEntity
 		}
 		return nil, fmt.Errorf("failed to authenticate user: %w", err)
+	}
+	if !user.IsActive || user.DeletedAt != nil {
+		return nil, errs.ErrNoSuchEntity
 	}
 	if err := encrypt.VerifyPassword(user.PasswordHash, login.Password); err != nil {
 		return nil, err
@@ -254,9 +271,74 @@ func (us *UserStore) CreateValidationToken(ctx context.Context, token *interface
 		return fmt.Errorf("validation token is nil")
 	}
 
-	db := us.session.GetDB().WithContext(ctx)
-	if err := db.Create(token).Error; err != nil {
-		return fmt.Errorf("failed to create validation token: %w", err)
+	return us.session.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var user interfaces.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ?", token.UserID).Take(&user).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ? AND token_type = ?", token.UserID, token.TokenType).
+			Delete(&interfaces.ValidationToken{}).Error; err != nil {
+			return fmt.Errorf("failed to replace validation token: %w", err)
+		}
+		if err := tx.Create(token).Error; err != nil {
+			return fmt.Errorf("failed to create validation token: %w", err)
+		}
+		return nil
+	})
+}
+
+// ConsumeValidationToken applies fields and deletes the token in one transaction.
+// digest is the stored SHA-256 hex of the secret sent to the user.
+func (us *UserStore) ConsumeValidationToken(ctx context.Context, digest, tokenType string, fields map[string]interface{}) error {
+	if digest == "" || tokenType == "" {
+		return fmt.Errorf("token is required")
+	}
+	var expired bool
+	err := us.session.GetDB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var token interfaces.ValidationToken
+		// Lock the account before the token, in the same order as issuance.
+		if err := tx.Select("user_id").Where("token = ? AND token_type = ?", digest, tokenType).Take(&token).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errs.ErrNoSuchEntity
+			}
+			return err
+		}
+		var user interfaces.User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+			Where("id = ?", token.UserID).Take(&user).Error; err != nil {
+			return err
+		}
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("token = ? AND token_type = ?", digest, tokenType).
+			Take(&token).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errs.ErrNoSuchEntity
+		}
+		if err != nil {
+			return err
+		}
+		if time.Now().After(token.ExpiredAt) {
+			expired = true
+			return tx.Where("token = ?", digest).Delete(&interfaces.ValidationToken{}).Error
+		}
+		if err := tx.Model(&interfaces.User{}).Where("id = ?", token.UserID).Updates(fields).Error; err != nil {
+			return fmt.Errorf("failed to update account: %w", err)
+		}
+		res := tx.Where("token = ? AND token_type = ?", digest, tokenType).Delete(&interfaces.ValidationToken{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return errs.ErrNoSuchEntity
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if expired {
+		return fmt.Errorf("token has expired")
 	}
 	return nil
 }

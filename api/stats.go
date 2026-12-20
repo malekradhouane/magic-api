@@ -131,6 +131,8 @@ type StatsSparklines struct {
 // StatsOverview is the full dashboard payload returned in a single request.
 type StatsOverview struct {
 	Days            int                 `json:"days"`
+	From            string              `json:"from"` // inclusive civil date, YYYY-MM-DD
+	To              string              `json:"to"`   // inclusive civil date, YYYY-MM-DD
 	GeneratedAt     time.Time           `json:"generated_at"`
 	Kpis            StatsKpis           `json:"kpis"`
 	Sparklines      StatsSparklines     `json:"sparklines"`

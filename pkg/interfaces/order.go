@@ -28,6 +28,12 @@ const (
 	PaymentMethodKonnect = "konnect"
 )
 
+// FulfillmentType enum
+const (
+	FulfillmentDelivery = "delivery"
+	FulfillmentPickup   = "pickup"
+)
+
 // PaymentStatus enum
 const (
 	PaymentStatusPending  = "pending"
@@ -71,8 +77,10 @@ type Order struct {
 	CreatedAt time.Time `gorm:"not null;default:now()" json:"created_at"`
 	UpdatedAt time.Time `gorm:"not null;default:now()" json:"updated_at"`
 
-	OrderNumber string     `gorm:"type:varchar(50);uniqueIndex;not null" json:"order_number"`
-	UserID      *uuid.UUID `gorm:"type:uuid" json:"user_id,omitempty"`
+	CheckoutKey         *string    `gorm:"type:uuid" json:"-"`
+	CheckoutFingerprint string     `json:"-"`
+	OrderNumber         string     `gorm:"type:varchar(50);uniqueIndex;not null" json:"order_number"`
+	UserID              *uuid.UUID `gorm:"type:uuid" json:"user_id,omitempty"`
 
 	Status string `gorm:"type:varchar(20);not null;default:'pending'" json:"status"`
 
@@ -87,6 +95,10 @@ type Order struct {
 
 	PaymentMethod string `gorm:"type:varchar(20);not null;default:'cash'" json:"payment_method"`
 	PaymentStatus string `gorm:"type:varchar(20);not null;default:'pending'" json:"payment_status"`
+
+	FulfillmentType string     `gorm:"type:varchar(20);not null;default:'delivery'" json:"fulfillment_type"`
+	StoreID         *uuid.UUID `gorm:"type:uuid" json:"store_id,omitempty"`
+	StoreSnapshot   JSONMap    `gorm:"type:jsonb" json:"store_snapshot,omitempty"`
 
 	ShippingInfo ShippingInfo `gorm:"type:jsonb;not null" json:"shipping_info"`
 

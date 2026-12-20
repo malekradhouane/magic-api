@@ -221,7 +221,7 @@ func (us *UserService) UpdateUser(ctx context.Context, id string, req *api.Updat
 		req.PhoneNumber = normalized
 	}
 
-	updatedUser, err := us.userStore.UpdateUser(ctx, id, req.ToUser())
+	updatedUser, err := us.userStore.UpdateUserFields(ctx, id, req.Fields())
 	if err != nil {
 		if errs.IsNoSuchEntityError(err) {
 			return nil, errs.ErrNoSuchEntity

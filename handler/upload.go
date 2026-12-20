@@ -20,13 +20,12 @@ import (
 // allowedImageContentTypes is the small set of MIME types we accept for
 // product images. Anything else is rejected at presign time so that a
 // rogue caller cannot upload arbitrary binaries to our bucket.
+// Only JPEG and PNG can be uploaded. GIF, AVIF and WebP are rejected here;
+// WebP objects already stored can still be read by the photo assistant.
 var allowedImageContentTypes = map[string]string{
 	"image/jpeg": "jpg",
 	"image/jpg":  "jpg",
 	"image/png":  "png",
-	"image/webp": "webp",
-	"image/gif":  "gif",
-	"image/avif": "avif",
 }
 
 // PresignUploadRequest is the JSON body sent by the admin frontend.

@@ -81,10 +81,13 @@ func (h *ProductHandler) List(c *gin.Context) {
 	if filters.Limit <= 0 {
 		filters.Limit = 20
 	}
+	if filters.Limit > 200 {
+		filters.Limit = 200
+	}
 
 	resp, err := h.service.List(c.Request.Context(), filters)
 	if err != nil {
-		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "product lookup failed")
 		return
 	}
 	httpresp.NewResult(c, http.StatusOK, resp)
@@ -106,7 +109,7 @@ func (h *ProductHandler) GetBySlug(c *gin.Context) {
 			httpresp.NewErrorMessage(c, http.StatusNotFound, "product not found")
 			return
 		}
-		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "product lookup failed")
 		return
 	}
 	httpresp.NewResult(c, http.StatusOK, product)
@@ -128,14 +131,20 @@ func (h *ProductHandler) GetSimilar(c *gin.Context) {
 			httpresp.NewErrorMessage(c, http.StatusNotFound, "product not found")
 			return
 		}
-		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "product lookup failed")
 		return
 	}
 
 	limit, _ := strconv.Atoi(c.DefaultQuery("limit", "4"))
+	if limit <= 0 {
+		limit = 4
+	}
+	if limit > 24 {
+		limit = 24
+	}
 	similar, err := h.service.GetSimilar(c.Request.Context(), product.ID.String(), limit)
 	if err != nil {
-		httpresp.NewErrorMessage(c, http.StatusInternalServerError, err.Error())
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "product lookup failed")
 		return
 	}
 	httpresp.NewResult(c, http.StatusOK, similar)

@@ -17,6 +17,18 @@ type Magic struct {
 	Auth       AuthConfig     `yaml:"auth" koanf:"auth"`
 	Email      EmailConfig    `yaml:"email" koanf:"email"`
 	R2         R2Config       `yaml:"r2" koanf:"r2"`
+	AI         AIConfig       `yaml:"ai" koanf:"ai"`
+}
+
+// AIConfig is an OpenAI-compatible chat endpoint.
+// api_key, model and base_url are enough to point at another provider.
+type AIConfig struct {
+	PricingModel        string  `koanf:"pricing_model"`
+	InputUSDPerMillion  float64 `koanf:"input_usd_per_million"`
+	OutputUSDPerMillion float64 `koanf:"output_usd_per_million"`
+	APIKey              string  `yaml:"api_key" koanf:"api_key"`
+	Model               string  `yaml:"model" koanf:"model"`
+	BaseURL             string  `yaml:"base_url" koanf:"base_url"`
 }
 
 // R2Config holds Cloudflare R2 (S3-compatible) configuration.

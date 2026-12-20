@@ -3,8 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -168,6 +168,7 @@ func TestAuthService_SignUpWithOAuth_NewUser(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
+	userStore.On("FindByProviderID", mock.Anything, "google", "google-123").Return(nil, errs.ErrNoSuchEntity)
 	userStore.On("GetUserByEmail", mock.Anything, "oauth@test.com").
 		Return((*interfaces.User)(nil), errs.ErrNoSuchEntity)
 	userStore.On("CreateUser", mock.Anything, mock.AnythingOfType("*interfaces.User"), "", "user").
@@ -176,37 +177,37 @@ func TestAuthService_SignUpWithOAuth_NewUser(t *testing.T) {
 		}, nil)
 
 	result, err := svc.SignUpWithOAuth(context.Background(), &api.SignUpRequest{
-		Email:      "oauth@test.com",
-		Provider:   "google",
-		ProviderID: "google-123",
-		FirstName:  "John",
+		Email:                 "oauth@test.com",
+		Provider:              "google",
+		ProviderID:            "google-123",
+		ProviderVerifiedEmail: true,
+		FirstName:             "John",
 	})
 	require.NoError(t, err)
 	assert.True(t, result.IsNewUser)
 }
 
-func TestAuthService_SignUpWithOAuth_ExistingUser_LinkProvider(t *testing.T) {
+func TestAuthService_SignUpWithOAuth_RejectsImplicitEmailLink(t *testing.T) {
 	t.Parallel()
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
 	existingID := uuid.New()
+	userStore.On("FindByProviderID", mock.Anything, "google", "google-456").Return(nil, errs.ErrNoSuchEntity)
 	userStore.On("GetUserByEmail", mock.Anything, "existing@test.com").
 		Return(&interfaces.User{
 			ID:       existingID,
 			Email:    "existing@test.com",
 			Provider: "password",
 		}, nil)
-	userStore.On("UpdateUserFields", mock.Anything, existingID.String(), mock.Anything).
-		Return(&interfaces.User{}, nil)
-
 	result, err := svc.SignUpWithOAuth(context.Background(), &api.SignUpRequest{
 		Email:      "existing@test.com",
 		Provider:   "google",
 		ProviderID: "google-456",
 	})
-	require.NoError(t, err)
-	assert.False(t, result.IsNewUser)
+	require.Error(t, err)
+	assert.Nil(t, result)
+	userStore.AssertNotCalled(t, "UpdateUserFields")
 }
 
 func TestAuthService_SignUpWithOAuth_ExistingUser_AlreadyOAuth(t *testing.T) {
@@ -215,10 +216,10 @@ func TestAuthService_SignUpWithOAuth_ExistingUser_AlreadyOAuth(t *testing.T) {
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
 	existingID := uuid.New()
-	userStore.On("GetUserByEmail", mock.Anything, "google@test.com").
+	userStore.On("FindByProviderID", mock.Anything, "google", "google-789").
 		Return(&interfaces.User{
-			ID:       existingID,
-			Email:    "google@test.com",
+			ID:    existingID,
+			Email: "google@test.com", IsActive: true,
 			Provider: "google",
 		}, nil)
 
@@ -283,8 +284,8 @@ func TestAuthService_ResetPassword_InvalidToken(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userStore.On("GetValidationToken", mock.Anything, "bad-token").
-		Return((*interfaces.ValidationToken)(nil), errors.New("not found"))
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("bad-token"), "password_reset", mock.Anything).
+		Return(errs.ErrNoSuchEntity)
 
 	err := svc.ResetPassword(context.Background(), "bad-token", "newpassword")
 	require.Error(t, err)
@@ -296,16 +297,12 @@ func TestAuthService_ResetPassword_WrongTokenType(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userStore.On("GetValidationToken", mock.Anything, "activation-token").
-		Return(&interfaces.ValidationToken{
-			Token:     "activation-token",
-			TokenType: "activation",
-			ExpiredAt: time.Now().Add(10 * time.Minute),
-		}, nil)
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("activation-token"), "password_reset", mock.Anything).
+		Return(errs.ErrNoSuchEntity)
 
 	err := svc.ResetPassword(context.Background(), "activation-token", "newpassword")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "invalid token type")
+	assert.Contains(t, err.Error(), "invalid or expired token")
 }
 
 func TestAuthService_ResetPassword_ExpiredToken(t *testing.T) {
@@ -313,13 +310,8 @@ func TestAuthService_ResetPassword_ExpiredToken(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userStore.On("GetValidationToken", mock.Anything, "expired-token").
-		Return(&interfaces.ValidationToken{
-			Token:     "expired-token",
-			TokenType: "password_reset",
-			ExpiredAt: time.Now().Add(-1 * time.Hour), // expired
-		}, nil)
-	userStore.On("DeleteValidationToken", mock.Anything, "expired-token").Return(nil)
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("expired-token"), "password_reset", mock.Anything).
+		Return(fmt.Errorf("token has expired"))
 
 	err := svc.ResetPassword(context.Background(), "expired-token", "newpassword")
 	require.Error(t, err)
@@ -331,17 +323,10 @@ func TestAuthService_ResetPassword_Success(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userID := uuid.New()
-	userStore.On("GetValidationToken", mock.Anything, "valid-token").
-		Return(&interfaces.ValidationToken{
-			UserID:    userID,
-			Token:     "valid-token",
-			TokenType: "password_reset",
-			ExpiredAt: time.Now().Add(10 * time.Minute),
-		}, nil)
-	userStore.On("UpdateUserFields", mock.Anything, userID.String(), mock.Anything).
-		Return(&interfaces.User{}, nil)
-	userStore.On("DeleteValidationToken", mock.Anything, "valid-token").Return(nil)
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("valid-token"), "password_reset", mock.MatchedBy(func(fields map[string]interface{}) bool {
+		hash, _ := fields["password_hash"].(string)
+		return hash != "" && hash != "newpassword123"
+	})).Return(nil)
 
 	err := svc.ResetPassword(context.Background(), "valid-token", "newpassword123")
 	require.NoError(t, err)
@@ -357,8 +342,8 @@ func TestAuthService_ActivateAccount_InvalidToken(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userStore.On("GetValidationToken", mock.Anything, "bad").
-		Return((*interfaces.ValidationToken)(nil), errors.New("not found"))
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("bad"), "activation", mock.Anything).
+		Return(errs.ErrNoSuchEntity)
 
 	err := svc.ActivateAccount(context.Background(), "bad")
 	require.Error(t, err)
@@ -369,13 +354,8 @@ func TestAuthService_ActivateAccount_ExpiredToken(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userStore.On("GetValidationToken", mock.Anything, "expired").
-		Return(&interfaces.ValidationToken{
-			Token:     "expired",
-			TokenType: "activation",
-			ExpiredAt: time.Now().Add(-1 * time.Hour),
-		}, nil)
-	userStore.On("DeleteValidationToken", mock.Anything, "expired").Return(nil)
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("expired"), "activation", mock.Anything).
+		Return(fmt.Errorf("token has expired"))
 
 	err := svc.ActivateAccount(context.Background(), "expired")
 	require.Error(t, err)
@@ -387,18 +367,9 @@ func TestAuthService_ActivateAccount_Success(t *testing.T) {
 	userStore := new(MockUserStore)
 	svc := NewAuthService(userStore, nil, nil, "", "")
 
-	userID := uuid.New()
-	userStore.On("GetValidationToken", mock.Anything, "activate").
-		Return(&interfaces.ValidationToken{
-			UserID:    userID,
-			Token:     "activate",
-			TokenType: "activation",
-			ExpiredAt: time.Now().Add(10 * time.Minute),
-		}, nil)
-	userStore.On("UpdateUserFields", mock.Anything, userID.String(), mock.MatchedBy(func(f map[string]interface{}) bool {
+	userStore.On("ConsumeValidationToken", mock.Anything, tokenDigest("activate"), "activation", mock.MatchedBy(func(f map[string]interface{}) bool {
 		return f["email_verified"] == true
-	})).Return(&interfaces.User{}, nil)
-	userStore.On("DeleteValidationToken", mock.Anything, "activate").Return(nil)
+	})).Return(nil)
 
 	err := svc.ActivateAccount(context.Background(), "activate")
 	require.NoError(t, err)
@@ -484,4 +455,14 @@ func TestNewAuthService_CustomFrom(t *testing.T) {
 	svc := NewAuthService(new(MockUserStore), nil, nil, "MyBrand", "hello@brand.com")
 	assert.Equal(t, "MyBrand", svc.mailFromName)
 	assert.Equal(t, "hello@brand.com", svc.mailFromEmail)
+}
+
+func TestGoogleRegistrationRequiresVerifiedEmail(t *testing.T) {
+	store := new(MockUserStore)
+	store.On("FindByProviderID", mock.Anything, "google", "subject").Return(nil, errs.ErrNoSuchEntity)
+	store.On("GetUserByEmail", mock.Anything, "a@example.test").Return(nil, errs.ErrNoSuchEntity)
+	svc := NewAuthService(store, nil, nil, "", "")
+	_, err := svc.SignUpWithOAuth(context.Background(), &api.SignUpRequest{Email: "a@example.test", Provider: "google", ProviderID: "subject"})
+	require.ErrorContains(t, err, "verified")
+	store.AssertNotCalled(t, "CreateUser")
 }

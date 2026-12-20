@@ -20,7 +20,7 @@ import (
 // activated when GIN_MODE=release, which silently leaked errors in staging.
 func NewErrorMessage(ctx *gin.Context, status int, err string) {
 	if status >= 500 && !debugHTTPErrors() {
-		logrus.WithField("path", ctx.Request.URL.Path).Error(err)
+		logrus.WithField("path", ctx.FullPath()).Error(err)
 		NewError(ctx, status, errors.New("internal server error"))
 		return
 	}

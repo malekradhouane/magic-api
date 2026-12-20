@@ -19,7 +19,7 @@ type ProductFilters struct {
 	IsNew       *bool    `form:"is_new"`
 	IsOnSale    *bool    `form:"is_on_sale"`
 	IsFeatured  *bool    `form:"is_featured"`
-	StockStatus string   `form:"stock_status"` // all | in | low | out | low_or_out
+	StockStatus string   `form:"stock_status"` // all | available | in | low | out | low_or_out
 	Sort        string   `form:"sort"`         // relevance | newest | price-asc | price-desc
 	Search      string   `form:"search"`
 	Limit       int      `form:"limit,default=20"`
@@ -149,11 +149,15 @@ type UpdateCategoryRequest struct {
 
 // CreateOrderRequest is the request payload from the frontend (cart → order)
 type CreateOrderRequest struct {
-	Items         []CreateOrderItemRequest `json:"items" valid:"required"`
-	ShippingInfo  interfaces.ShippingInfo  `json:"shipping_info" valid:"required"`
-	PaymentMethod string                   `json:"payment_method"`
-	PromoCode     string                   `json:"promo_code,omitempty"`
-	CustomerNotes string                   `json:"customer_notes,omitempty"`
+	CheckoutKey     string                   `json:"-"`
+	ExpectedTotal   *float64                 `json:"expected_total,omitempty"`
+	Items           []CreateOrderItemRequest `json:"items" valid:"required"`
+	ShippingInfo    interfaces.ShippingInfo  `json:"shipping_info" valid:"required"`
+	PaymentMethod   string                   `json:"payment_method"`
+	FulfillmentType string                   `json:"fulfillment_type,omitempty"`
+	StoreID         string                   `json:"store_id,omitempty"`
+	PromoCode       string                   `json:"promo_code,omitempty"`
+	CustomerNotes   string                   `json:"customer_notes,omitempty"`
 }
 
 // CreateOrderItemRequest is a line item in CreateOrderRequest
@@ -166,9 +170,10 @@ type CreateOrderItemRequest struct {
 
 // OrderResponse is returned after order creation
 type OrderResponse struct {
-	Success bool              `json:"success"`
-	OrderID string            `json:"order_id"`
-	Order   *interfaces.Order `json:"order"`
+	GuestToken string            `json:"guest_token,omitempty"`
+	Success    bool              `json:"success"`
+	OrderID    string            `json:"order_id"`
+	Order      *interfaces.Order `json:"order"`
 }
 
 // UpdateOrderStatusRequest is used by admins
@@ -180,14 +185,15 @@ type UpdateOrderStatusRequest struct {
 
 // ListOrdersFilters for admin order listing
 type ListOrdersFilters struct {
-	Status        string `form:"status"`
-	PaymentStatus string `form:"payment_status"`
-	PaymentMethod string `form:"payment_method"`
-	UserID        string `form:"user_id"`
-	Phone         string `form:"phone"`
-	Search        string `form:"search"`
-	Limit         int    `form:"limit,default=50"`
-	Offset        int    `form:"offset,default=0"`
+	Status          string `form:"status"`
+	PaymentStatus   string `form:"payment_status"`
+	PaymentMethod   string `form:"payment_method"`
+	FulfillmentType string `form:"fulfillment_type"`
+	UserID          string `form:"user_id"`
+	Phone           string `form:"phone"`
+	Search          string `form:"search"`
+	Limit           int    `form:"limit,default=50"`
+	Offset          int    `form:"offset,default=0"`
 }
 
 // OrdersResponse paginated orders response
@@ -280,6 +286,54 @@ type UpdatePromoRequest struct {
 	StartsAt      *string  `json:"starts_at,omitempty"`
 	ExpiresAt     *string  `json:"expires_at,omitempty"`
 	IsActive      *bool    `json:"is_active,omitempty"`
+}
+
+// ============================================================================
+// STORES (physical boutiques)
+// ============================================================================
+
+// CreateBoutiqueRequest is used by admins to add a physical store.
+type CreateBoutiqueRequest struct {
+	Code        string  `json:"code" valid:"required"`
+	Name        string  `json:"name" valid:"required"`
+	City        string  `json:"city" valid:"required"`
+	Area        string  `json:"area"`
+	Address     string  `json:"address" valid:"required"`
+	Gouvernorat string  `json:"gouvernorat" valid:"required"`
+	Phone       string  `json:"phone"`
+	Email       string  `json:"email"`
+	Hours       string  `json:"hours"`
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+	IsActive    bool    `json:"is_active"`
+	Position    int     `json:"position"`
+}
+
+// UpdateBoutiqueRequest is a partial admin update.
+type UpdateBoutiqueRequest struct {
+	Code        *string  `json:"code,omitempty"`
+	Name        *string  `json:"name,omitempty"`
+	City        *string  `json:"city,omitempty"`
+	Area        *string  `json:"area,omitempty"`
+	Address     *string  `json:"address,omitempty"`
+	Gouvernorat *string  `json:"gouvernorat,omitempty"`
+	Phone       *string  `json:"phone,omitempty"`
+	Email       *string  `json:"email,omitempty"`
+	Hours       *string  `json:"hours,omitempty"`
+	Latitude    *float64 `json:"latitude,omitempty"`
+	Longitude   *float64 `json:"longitude,omitempty"`
+	IsActive    *bool    `json:"is_active,omitempty"`
+	Position    *int     `json:"position,omitempty"`
+}
+
+// PaymentOptions is the public checkout configuration.
+type PaymentOptions struct {
+	CashOnDeliveryEnabled bool   `json:"cash_on_delivery_enabled"`
+	PayInStoreEnabled     bool   `json:"pay_in_store_enabled"`
+	OnlineEnabled         bool   `json:"online_enabled"`
+	OnlineRequested       bool   `json:"online_requested"`
+	GatewayReady          bool   `json:"gateway_ready"`
+	OnlineProvider        string `json:"online_provider"`
 }
 
 // ============================================================================

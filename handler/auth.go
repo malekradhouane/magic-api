@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,10 +11,10 @@ import (
 
 	jwt "github.com/appleboy/gin-jwt/v2"
 	"github.com/gin-gonic/gin"
-	jwttoken "github.com/golang-jwt/jwt/v5"
 	"github.com/markbates/goth/gothic"
 
 	"github.com/malekradhouane/magic/api"
+	"github.com/malekradhouane/magic/auth"
 	"github.com/malekradhouane/magic/magic/configmanager"
 	"github.com/malekradhouane/magic/middleware"
 	"github.com/malekradhouane/magic/pkg/interfaces"
@@ -71,7 +72,7 @@ func (ctrl *controller) SetupRoutes(g *gin.RouterGroup) *gin.RouterGroup {
 	g.GET("/identity", ctrl.auth.MiddlewareFunc(), ctrl.Identity)
 
 	// Refresh time can be longer than token timeout
-	g.POST("/refresh_token", ctrl.auth.MiddlewareFunc(), ctrl.auth.RefreshHandler)
+	g.POST("/refresh_token", middleware.RefreshSession(ctrl.auth))
 
 	// Generate a permanent token for third-party app use — admin only to
 	// prevent any authenticated user from minting long-lived tokens.
@@ -136,7 +137,7 @@ func (ctrl *controller) Identity(c *gin.Context) {
 
 	user := interfaces.Identity{
 		ID:               getStr("id"),
-		UserName:         getStr(ctrl.ginJWT.IdentityKey),
+		UserName:         getStr("userName"),
 		FirstName:        getStr("firstName"),
 		LastName:         getStr("lastName"),
 		Email:            getStr("email"),
@@ -161,23 +162,13 @@ func (ctrl *controller) Identity(c *gin.Context) {
 // @Router /logout [post]
 // @Security ApiKeyAuth
 func (ctrl *controller) Logout(c *gin.Context) {
-	// Extract claims to log the logout event
 	claims := jwt.ExtractClaims(c)
-	if username, ok := claims[ctrl.ginJWT.IdentityKey].(string); ok {
-		ctrl.authService.LogLogout(c.Request.Context(), username)
+	id, _ := claims["id"].(string)
+	if err := ctrl.authService.RevokeSessions(c.Request.Context(), id); err != nil {
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "session revocation failed")
+		return
 	}
-
-	// In a JWT stateless authentication system, the token cannot be directly invalidated
-	// on the server side. The client should simply discard the token.
-	// For a more secure implementation, you could:
-	// 1. Maintain a blacklist of invalidated tokens
-	// 2. Use short-lived tokens with refresh tokens
-	// 3. Store token metadata in Redis with expiration
-
-	httpresp.NewResult(c, http.StatusOK, gin.H{
-		"message": "Successfully logged out",
-		"note":    "Please discard the token on the client side",
-	})
+	httpresp.NewResult(c, http.StatusOK, gin.H{"message": "Successfully logged out"})
 }
 
 // RefreshToken refreshes the provided token
@@ -198,77 +189,22 @@ func (ctrl *controller) RefreshToken(c *gin.Context) {
 	// here only because of swagger doc
 }
 
-// thirdPartyTokenTTL caps the lifetime of long-lived "permanent" tokens
-// minted by GenerateToken. They are still much shorter than the previous
-// 14 h value to limit blast radius if leaked. Override via env.
-const thirdPartyTokenTTL = 1 * time.Hour
-
-// claimString safely extracts a string claim. type-asserting without ok will
-// panic when the claim is missing or null in the JWT — never let user input
-// crash the handler.
-func claimString(claims jwt.MapClaims, key string) string {
-	if v, ok := claims[key]; ok && v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
-}
-
 func (ctrl *controller) GenerateToken(c *gin.Context) {
-	// extracts user claims
-	claims := jwt.ExtractClaims(c)
-
-	identity := &interfaces.Identity{
-		ID:             claimString(claims, "id"),
-		UserName:       claimString(claims, ctrl.ginJWT.IdentityKey),
-		FirstName:      claimString(claims, "firstName"),
-		LastName:       claimString(claims, "lastName"),
-		Role:           claimString(claims, "role"),
-		OrganizationID: claimString(claims, "organizationID"),
-	}
-	if identity.ID == "" {
-		httpresp.NewErrorMessage(c, http.StatusUnauthorized, "user is not authenticated")
-		return
-	}
-
-	token, err := ctrl.createToken(identity, time.Now().UTC().Add(thirdPartyTokenTTL))
+	identity := ctrl.auth.IdentityHandler(c)
+	token, _, err := ctrl.auth.TokenGenerator(identity)
 	if err != nil {
-		httpresp.NewError(c, http.StatusInternalServerError, err)
+		httpresp.NewErrorMessage(c, http.StatusInternalServerError, "token generation failed")
 		return
 	}
-
 	httpresp.NewResult(c, http.StatusOK, token)
-}
-
-func (ctrl *controller) createToken(i *interfaces.Identity, expireAt time.Time) (string, error) {
-	token := jwttoken.NewWithClaims(jwttoken.SigningMethodHS256, jwttoken.MapClaims{
-		"exp":                   expireAt.Unix(),
-		"iat":                   time.Now().UTC().Unix(),
-		"id":                    i.ID,
-		"role":                  i.Role,
-		"firstName":             i.FirstName,
-		"lastName":              i.LastName,
-		"organizationID":        i.OrganizationID,
-		ctrl.ginJWT.IdentityKey: i.UserName,
-	})
-
-	// Resolve the secret through the shared validator so the same minimum
-	// length / placeholder checks enforced at startup also apply here,
-	// instead of only rejecting an empty value.
-	secret, err := ctrl.ginJWT.ResolveSecret()
-	if err != nil {
-		return "", err
-	}
-
-	// Sign and get the complete encoded token as a string
-	tokenString, err := token.SignedString([]byte(secret))
-
-	return tokenString, err
 }
 
 func (ctrl *controller) StartAuth(c *gin.Context) {
 	provider := c.Param("provider")
+	if !auth.IsAllowedProvider(provider) {
+		httpresp.NewErrorMessage(c, http.StatusBadRequest, "unsupported OAuth provider")
+		return
+	}
 	// Set provider for gothic (so it knows which one to use). The gothic
 	// library reads this value with a *string* key "provider"; do NOT change
 	// the key type or gothic will silently fail to resolve the provider.
@@ -279,8 +215,6 @@ func (ctrl *controller) StartAuth(c *gin.Context) {
 
 func (ctrl *controller) CompleteAuth(c *gin.Context) {
 	provider := c.Param("provider")
-	//nolint:staticcheck // SA1029: gothic API requires a plain-string context key.
-	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), "provider", provider))
 
 	// Resolve the frontend URL for redirect (after OAuth completion)
 	frontendURL := os.Getenv("FRONTEND_URL")
@@ -289,40 +223,53 @@ func (ctrl *controller) CompleteAuth(c *gin.Context) {
 	}
 	callbackPath := frontendURL + "/auth/callback"
 
-	gothUser, err := gothic.CompleteUserAuth(c.Writer, c.Request)
-	if err != nil {
-		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape(err.Error()))
+	if !auth.IsAllowedProvider(provider) {
+		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape("unsupported OAuth provider"))
 		return
 	}
 
+	//nolint:staticcheck // SA1029: gothic API requires a plain-string context key.
+	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), "provider", provider))
+
+	gothUser, err := gothic.CompleteUserAuth(c.Writer, c.Request)
+	if err != nil {
+		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape("OAuth sign-in failed"))
+		return
+	}
+	if gothUser.Email == "" {
+		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape("email permission is required to sign in"))
+		return
+	}
+
+	verifiedEmail, _ := gothUser.RawData["verified_email"].(bool)
+	// Facebook Login only returns the email permission for a confirmed address.
+	if provider == "facebook" && gothUser.Email != "" {
+		verifiedEmail = true
+	}
 	signUpReq := &api.SignUpRequest{
-		Email:      gothUser.Email,
-		Username:   gothUser.NickName,
-		FirstName:  gothUser.FirstName,
-		LastName:   gothUser.LastName,
-		AvatarURL:  gothUser.AvatarURL,
-		Provider:   provider,
-		ProviderID: gothUser.UserID,
-		Role:       "user",
+		ProviderVerifiedEmail: verifiedEmail,
+		Email:                 gothUser.Email,
+		Username:              gothUser.NickName,
+		FirstName:             gothUser.FirstName,
+		LastName:              gothUser.LastName,
+		AvatarURL:             gothUser.AvatarURL,
+		Provider:              provider,
+		ProviderID:            gothUser.UserID,
+		Role:                  "user",
 	}
 	user, err := ctrl.authService.SignUpWithOAuth(c.Request.Context(), signUpReq)
 	if err != nil {
-		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape(err.Error()))
+		message := "OAuth sign-in failed"
+		if errors.Is(err, service.ErrExistingAccountMethod) {
+			message = "un compte existe déjà avec cet e-mail. Connectez-vous avec votre mot de passe."
+		}
+		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape(message))
 		return
 	}
 
-	expireAt := time.Now().UTC().Add(thirdPartyTokenTTL)
-	token, err := ctrl.createToken(&interfaces.Identity{
-		UserName:      user.User.Username,
-		FirstName:     user.User.FirstName,
-		LastName:      user.User.LastName,
-		ID:            user.User.ID.String(),
-		Email:         user.User.Email,
-		EmailVerified: user.User.EmailVerified,
-		Role:          user.User.Role,
-	}, expireAt)
+	token, expireAt, err := ctrl.auth.TokenGenerator(middleware.IdentityForUser(user.User))
 	if err != nil {
-		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape(err.Error()))
+		c.Redirect(http.StatusTemporaryRedirect, callbackPath+"?error="+url.QueryEscape("OAuth sign-in failed"))
 		return
 	}
 

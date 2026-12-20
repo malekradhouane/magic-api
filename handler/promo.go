@@ -15,16 +15,17 @@ import (
 
 // PromoHandler exposes promo-code endpoints
 type PromoHandler struct {
-	service    *service.PromoService
-	auth       gin.HandlerFunc
-	validateRL gin.HandlerFunc
+	service      *service.PromoService
+	auth         gin.HandlerFunc
+	optionalAuth gin.HandlerFunc
+	validateRL   gin.HandlerFunc
 }
 
 // NewPromoHandler constructs a PromoHandler. validateRL rate-limits the public
 // validate endpoint to thwart promo-code enumeration/brute-force; pass nil to
 // disable (e.g. in tests).
-func NewPromoHandler(s *service.PromoService, auth gin.HandlerFunc, validateRL gin.HandlerFunc) *PromoHandler {
-	return &PromoHandler{service: s, auth: auth, validateRL: validateRL}
+func NewPromoHandler(s *service.PromoService, auth, optionalAuth, validateRL gin.HandlerFunc) *PromoHandler {
+	return &PromoHandler{service: s, auth: auth, optionalAuth: optionalAuth, validateRL: validateRL}
 }
 
 // SetupRoutes registers promo routes
@@ -40,9 +41,9 @@ func NewPromoHandler(s *service.PromoService, auth gin.HandlerFunc, validateRL g
 //	DELETE /admin/promos/:id
 func (h *PromoHandler) SetupRoutes(g *gin.RouterGroup) {
 	if h.validateRL != nil {
-		g.POST("/promo/validate", h.validateRL, h.Validate)
+		g.POST("/promo/validate", h.validateRL, h.optionalAuth, h.Validate)
 	} else {
-		g.POST("/promo/validate", h.Validate)
+		g.POST("/promo/validate", h.optionalAuth, h.Validate)
 	}
 
 	admin := g.Group("/admin/promos")

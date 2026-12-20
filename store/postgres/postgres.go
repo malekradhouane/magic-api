@@ -1,7 +1,10 @@
 package postgres
 
 import (
+	"errors"
 	"fmt"
+	gormlog "gorm.io/gorm/logger"
+	"net"
 	"net/url"
 	"os"
 
@@ -34,22 +37,11 @@ func (c *Client) Initialise() error {
 		sslmode = "require"
 	}
 
-	dsn := fmt.Sprintf(
-		"host=%s user=%s password=%s dbname=%s port=%s sslmode=%s TimeZone=UTC",
-		c.Host,
-		c.UserName,
-		url.QueryEscape(c.UserPassword),
-		c.Database,
-		portAsString,
-		sslmode,
-	)
-
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	dsn := url.URL{Scheme: "postgres", Host: net.JoinHostPort(c.Host, portAsString), Path: "/" + c.Database, User: url.UserPassword(c.UserName, c.UserPassword)}
+	dsn.RawQuery = url.Values{"sslmode": {sslmode}, "TimeZone": {"UTC"}}.Encode()
+	db, err := gorm.Open(postgres.Open(dsn.String()), &gorm.Config{Logger: gormlog.Default.LogMode(gormlog.Silent)})
 	if err != nil {
-		obfuscatedDSN := dsn
-		log.Errorf("Failed to connect to PostgreSQL: %v with DSN: %s", err, obfuscatedDSN)
-
-		return fmt.Errorf("failed to connect to database: %w", err)
+		return errors.New("failed to connect to PostgreSQL")
 	}
 
 	log.Infoln("PostgreSQL Client: GORM session created.")
