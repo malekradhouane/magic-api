@@ -102,7 +102,7 @@ func TestPostgresOrderReservationAndConcurrentCancellation(t *testing.T) {
 	}, "")
 	require.NoError(t, err)
 	now := time.Now().UTC()
-	require.NoError(t, db.Model(&interfaces.Order{}).Where("id = ?", overdue.ID).Update("created_at", now.AddDate(0, 0, -(service.DefaultPendingExpirationDays + 1))).Error)
+	require.NoError(t, db.Model(&interfaces.Order{}).Where("id = ?", overdue.ID).Update("created_at", now.AddDate(0, 0, -(service.DefaultPendingExpirationDays+1))).Error)
 	require.NoError(t, svc.ExpirePendingOrders(ctx, now))
 	require.NoError(t, svc.ExpirePendingOrders(ctx, now))
 	expired, err := orders.GetByID(ctx, overdue.ID.String())
