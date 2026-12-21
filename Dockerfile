@@ -17,8 +17,17 @@ RUN cd cmd/_storeinit && go mod download
 COPY . .
 RUN make
 
+FROM node:22-alpine AS photos
+WORKDIR /photos
+COPY tools/product-images/package*.json ./
+RUN npm ci --omit=dev --no-audit
+COPY tools/product-images/*.cjs ./
+RUN node --test resize.test.cjs
+
 # STEP 2 -> Create production image.
-FROM alpine:3 AS production
+FROM node:22-alpine AS production
+COPY --from=photos /photos /opt/photos
+ENV PRODUCT_IMAGE_SCRIPT=/opt/photos/resize.cjs
 
 WORKDIR /opt/magic/magic-api
 

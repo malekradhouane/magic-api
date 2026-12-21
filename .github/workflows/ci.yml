@@ -117,6 +117,15 @@ jobs:
           MAGIC_MIGRATIONS_SOURCE="file://$previous_schema" go run . --up
           go run . --up
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test product image processing
+        working-directory: tools/product-images
+        run: |
+          npm ci --no-audit
+          node --test resize.test.cjs
+
       - name: Run tests with race detector
         env:
           MAGIC_TEST_POSTGRES_DSN: postgres://magic_test:local_ci_only@localhost:5432/magic_test?sslmode=disable

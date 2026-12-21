@@ -302,11 +302,16 @@ func main() {
 	}()
 
 	// Recheck pending reservations at startup and once per hour.
-	expirationCtx, stopExpiration := context.WithCancel(context.Background())
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	photosDone := make(chan struct{})
+	go func() {
+		defer close(photosDone)
+		runPhotos(backgroundCtx, rr.stores.postgresClient.Session().GetDB(), rr.stores.r2Client)
+	}()
 	expirationDone := make(chan struct{})
 	go func() {
 		defer close(expirationDone)
-		orderService.RunPendingExpiration(expirationCtx)
+		orderService.RunPendingExpiration(backgroundCtx)
 	}()
 
 	// Accept user break
@@ -315,8 +320,9 @@ func main() {
 	signal.Notify(done, syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	<-done
 	close(done)
-	stopExpiration()
+	stopBackground()
 	<-expirationDone
+	<-photosDone
 
 	rr.Shutdown(nil)
 }

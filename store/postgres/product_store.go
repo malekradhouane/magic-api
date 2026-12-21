@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sirupsen/logrus"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/malekradhouane/magic/api"
 	"github.com/malekradhouane/magic/errs"
@@ -364,7 +365,8 @@ func (ps *ProductStore) IncrementViewCount(ctx context.Context, id string) error
 // UpsertImages replaces all images for a product
 func (ps *ProductStore) UpsertImages(ctx context.Context, productID string, images []interfaces.ProductImage) error {
 	return withTransaction(ps.db(ctx), func(tx *gorm.DB) error {
-		if err := tx.Where("product_id = ?", productID).Delete(&interfaces.ProductImage{}).Error; err != nil {
+		var previous []interfaces.ProductImage
+		if err := tx.Clauses(clause.Returning{}).Where("product_id = ?", productID).Delete(&previous).Error; err != nil {
 			return fmt.Errorf("failed to clear images: %w", err)
 		}
 		if len(images) == 0 {
@@ -377,7 +379,19 @@ func (ps *ProductStore) UpsertImages(ctx context.Context, productID string, imag
 		for i := range images {
 			images[i].ProductID = pid
 		}
-		return tx.Create(&images).Error
+		if err := tx.Create(&images).Error; err != nil {
+			return err
+		}
+		// The admin replaces the rows even when only a price or caption changes.
+		// Reuse only prefixes already published by the worker for the same key.
+		for _, old := range previous {
+			if old.WebPPrefix != "" {
+				if err := tx.Exec("UPDATE product_images SET webp_prefix=? WHERE product_id=? AND url=?", old.WebPPrefix, pid, old.URL).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 }
 

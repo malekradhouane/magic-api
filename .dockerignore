@@ -8,3 +8,4 @@ docs/
 ignore/
 deploy/.env*
 bin/
+tools/product-images/node_modules

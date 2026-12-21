@@ -19,3 +19,4 @@ config/config.yaml
 
 /ignore
 !/deploy/.env.prod.example
+/tools/product-images/node_modules/

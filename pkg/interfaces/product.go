@@ -84,13 +84,14 @@ func (p *Product) BeforeCreate(tx *gorm.DB) (err error) {
 
 // ProductImage represents a product photo
 type ProductImage struct {
-	ID        uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
-	CreatedAt time.Time `gorm:"not null;default:now()" json:"created_at"`
-	ProductID uuid.UUID `gorm:"type:uuid;not null;index" json:"product_id"`
-	URL       string    `gorm:"type:text;not null" json:"url"`
-	Alt       string    `gorm:"type:varchar(255)" json:"alt"`
-	Position  int       `gorm:"not null;default:0" json:"position"`
-	IsPrimary bool      `gorm:"not null;default:false" json:"is_primary"`
+	WebPPrefix string    `gorm:"column:webp_prefix;->" json:"webp_prefix,omitempty"`
+	ID         uuid.UUID `gorm:"type:uuid;primaryKey;default:gen_random_uuid()" json:"id"`
+	CreatedAt  time.Time `gorm:"not null;default:now()" json:"created_at"`
+	ProductID  uuid.UUID `gorm:"type:uuid;not null;index" json:"product_id"`
+	URL        string    `gorm:"type:text;not null" json:"url"`
+	Alt        string    `gorm:"type:varchar(255)" json:"alt"`
+	Position   int       `gorm:"not null;default:0" json:"position"`
+	IsPrimary  bool      `gorm:"not null;default:false" json:"is_primary"`
 	// Color links the image to a specific product color (matches
 	// ProductColor.Name). Empty means the image is generic and shown for
 	// every color.
